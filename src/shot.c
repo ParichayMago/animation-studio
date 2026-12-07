@@ -26,6 +26,8 @@ typedef struct {
      * Otherwise it is the drawing in the frame inserted or removed. */
     guint frame;
     Drawing *frame_drawing;
+    /* The edit goes with the one before it: undo and redo take both together. */
+    gboolean chain;
 } Edit;
 
 static void stroke_free(gpointer data)
@@ -77,6 +79,8 @@ Shot *shot_new(void)
         g_ptr_array_add(shot->frames, first);
     shot->current = 0;
     shot->frame = 0;
+    shot->mark_first = -1;
+    shot->mark_last = -1;
     shot->undo_stack = g_array_new(FALSE, FALSE, sizeof(Edit));
     shot->redo_stack = g_array_new(FALSE, FALSE, sizeof(Edit));
     g_array_set_clear_func(shot->undo_stack, edit_clear);
@@ -125,6 +129,41 @@ static guint drawing_index(const Shot *shot, const Drawing *drawing)
 
     g_ptr_array_find(shot->drawings, drawing, &index);
     return index;
+}
+
+/* Keeps marks on the frames they were put on as frames come and go. */
+static void normalize_marks(Shot *shot)
+{
+    int count = (int)shot->frames->len;
+
+    if (shot->mark_first >= count)
+        shot->mark_first = -1;
+    if (shot->mark_last >= count)
+        shot->mark_last = count - 1;
+    if (shot->mark_first >= 0 && shot->mark_last >= 0 && shot->mark_last < shot->mark_first)
+        shot->mark_first = shot->mark_last = -1;
+}
+
+static void frames_insert(Shot *shot, guint at, Drawing *drawing)
+{
+    g_ptr_array_insert(shot->frames, (gint)at, drawing);
+    if (shot->mark_first >= (int)at)
+        shot->mark_first++;
+    if (shot->mark_last >= (int)at)
+        shot->mark_last++;
+    normalize_marks(shot);
+}
+
+static void frames_remove(Shot *shot, guint at)
+{
+    g_ptr_array_remove_index(shot->frames, at);
+    if (shot->mark_first == (int)at && shot->mark_last == (int)at)
+        shot->mark_first = shot->mark_last = -1; /* the only marked frame is gone */
+    if (shot->mark_first > (int)at)
+        shot->mark_first--;
+    if (shot->mark_last >= (int)at)
+        shot->mark_last--;
+    normalize_marks(shot);
 }
 
 static Drawing *frame_drawing(const Shot *shot, guint frame)
@@ -184,6 +223,43 @@ gboolean shot_select_frame(Shot *shot, guint frame)
     return shot->frame != before_frame || shot->current != before_current;
 }
 
+gboolean shot_mark_first(Shot *shot, guint frame)
+{
+    if (frame >= shot->frames->len)
+        return FALSE;
+    shot->mark_first = (int)frame;
+    if (shot->mark_last >= 0 && shot->mark_last < shot->mark_first)
+        shot->mark_last = -1;
+    return TRUE;
+}
+
+gboolean shot_mark_last(Shot *shot, guint frame)
+{
+    if (frame >= shot->frames->len)
+        return FALSE;
+    shot->mark_last = (int)frame;
+    if (shot->mark_first > shot->mark_last)
+        shot->mark_first = -1;
+    return TRUE;
+}
+
+gboolean shot_clear_marks(Shot *shot)
+{
+    gboolean marked = shot->mark_first >= 0 || shot->mark_last >= 0;
+
+    shot->mark_first = shot->mark_last = -1;
+    return marked;
+}
+
+gboolean shot_play_range(const Shot *shot, guint *first, guint *last)
+{
+    if (shot->frames->len == 0)
+        return FALSE;
+    *first = shot->mark_first >= 0 ? (guint)shot->mark_first : 0;
+    *last = shot->mark_last >= 0 ? (guint)shot->mark_last : shot->frames->len - 1;
+    return TRUE;
+}
+
 void shot_reset_view(Shot *shot)
 {
     shot->current = 0;
@@ -213,13 +289,13 @@ static GArray *frames_of(const Shot *shot, const Drawing *drawing)
 static void remove_frames(Shot *shot, const GArray *frames)
 {
     for (guint i = frames->len; i > 0; i--)
-        g_ptr_array_remove_index(shot->frames, g_array_index(frames, guint, i - 1));
+        frames_remove(shot, g_array_index(frames, guint, i - 1));
 }
 
 static void insert_frames(Shot *shot, const GArray *frames, Drawing *drawing)
 {
     for (guint i = 0; i < frames->len; i++)
-        g_ptr_array_insert(shot->frames, (gint)g_array_index(frames, guint, i), drawing);
+        frames_insert(shot, g_array_index(frames, guint, i), drawing);
 }
 
 Drawing *shot_add_drawing(Shot *shot)
@@ -269,26 +345,42 @@ gboolean shot_delete_drawing(Shot *shot)
     return TRUE;
 }
 
-gboolean shot_set_frame_drawing(Shot *shot, guint frame, guint index)
+static gboolean set_frame_drawing(Shot *shot, guint frame, guint index, gboolean chain)
 {
     if (index >= shot_count(shot) || frame > shot->frames->len)
         return FALSE;
     Drawing *drawing = g_ptr_array_index(shot->drawings, index);
 
     if (frame == shot->frames->len) {
-        g_ptr_array_add(shot->frames, drawing);
+        frames_insert(shot, frame, drawing);
         record_edit(shot, (Edit){ .kind = EDIT_INSERT_FRAME, .frame = frame,
-                                  .frame_drawing = drawing });
+                                  .frame_drawing = drawing, .chain = chain });
     } else {
         Drawing *old = frame_drawing(shot, frame);
 
         if (old == drawing)
             return FALSE;
         shot->frames->pdata[frame] = drawing;
-        record_edit(shot, (Edit){ .kind = EDIT_SET_FRAME, .frame = frame, .frame_drawing = old });
+        record_edit(shot, (Edit){ .kind = EDIT_SET_FRAME, .frame = frame, .frame_drawing = old,
+                                  .chain = chain });
     }
     land_on_frame(shot, frame);
     return TRUE;
+}
+
+gboolean shot_set_frame_drawing(Shot *shot, guint frame, guint index)
+{
+    return set_frame_drawing(shot, frame, index, FALSE);
+}
+
+gboolean shot_shoot_drawing(Shot *shot, guint frame, guint index, guint frames)
+{
+    gboolean changed = FALSE;
+
+    for (guint i = 0; i < frames; i++)
+        if (set_frame_drawing(shot, frame + i, index, changed))
+            changed = TRUE;
+    return changed;
 }
 
 gboolean shot_hold_more(Shot *shot, guint frame)
@@ -298,7 +390,7 @@ gboolean shot_hold_more(Shot *shot, guint frame)
     Drawing *drawing = frame_drawing(shot, frame);
     guint end = shot_run_end(shot, frame);
 
-    g_ptr_array_insert(shot->frames, (gint)end, drawing);
+    frames_insert(shot, end, drawing);
     record_edit(shot, (Edit){ .kind = EDIT_INSERT_FRAME, .frame = end, .frame_drawing = drawing });
     shot->frame = frame;
     return TRUE;
@@ -314,7 +406,7 @@ gboolean shot_hold_less(Shot *shot, guint frame)
     if (end - start < 2)
         return FALSE;
     Drawing *drawing = frame_drawing(shot, frame);
-    g_ptr_array_remove_index(shot->frames, end - 1);
+    frames_remove(shot, end - 1);
     record_edit(shot, (Edit){ .kind = EDIT_REMOVE_FRAME, .frame = end - 1,
                               .frame_drawing = drawing });
     shot->frame = MIN(frame, end - 2);
@@ -327,7 +419,7 @@ gboolean shot_delete_frame(Shot *shot, guint frame)
         return FALSE;
     Drawing *drawing = frame_drawing(shot, frame);
 
-    g_ptr_array_remove_index(shot->frames, frame);
+    frames_remove(shot, frame);
     record_edit(shot, (Edit){ .kind = EDIT_REMOVE_FRAME, .frame = frame,
                               .frame_drawing = drawing });
     land_on_frame(shot, frame);
@@ -340,7 +432,7 @@ gboolean shot_insert_frame(Shot *shot, guint frame)
         return FALSE;
     Drawing *drawing = frame_drawing(shot, frame);
 
-    g_ptr_array_insert(shot->frames, (gint)frame, drawing);
+    frames_insert(shot, frame, drawing);
     record_edit(shot, (Edit){ .kind = EDIT_INSERT_FRAME, .frame = frame,
                               .frame_drawing = drawing });
     land_on_frame(shot, frame);
@@ -387,13 +479,13 @@ static void swap_frame(Shot *shot, Edit *edit)
 
 static void insert_frame(Shot *shot, const Edit *edit)
 {
-    g_ptr_array_insert(shot->frames, (gint)edit->frame, edit->frame_drawing);
+    frames_insert(shot, edit->frame, edit->frame_drawing);
     land_on_frame(shot, edit->frame);
 }
 
 static void remove_frame(Shot *shot, const Edit *edit)
 {
-    g_ptr_array_remove_index(shot->frames, edit->frame);
+    frames_remove(shot, edit->frame);
     land_on_frame(shot, edit->frame);
 }
 
@@ -401,11 +493,8 @@ static void remove_frame(Shot *shot, const Edit *edit)
  * edit: an added stroke is the last one on its drawing, an added or deleted
  * drawing's index is where it was added or deleted, and frames are where the
  * edit left them. */
-gboolean shot_undo(Shot *shot)
+static gboolean undo_one(Shot *shot)
 {
-    if (!shot_can_undo(shot))
-        return FALSE;
-
     Edit edit = pop_edit(shot->undo_stack);
 
     switch (edit.kind) {
@@ -440,14 +529,20 @@ gboolean shot_undo(Shot *shot)
         break;
     }
     g_array_append_val(shot->redo_stack, edit);
+    return edit.chain;
+}
+
+gboolean shot_undo(Shot *shot)
+{
+    if (!shot_can_undo(shot))
+        return FALSE;
+    while (undo_one(shot) && shot_can_undo(shot))
+        ;
     return TRUE;
 }
 
-gboolean shot_redo(Shot *shot)
+static void redo_one(Shot *shot)
 {
-    if (!shot_can_redo(shot))
-        return FALSE;
-
     Edit edit = pop_edit(shot->redo_stack);
 
     switch (edit.kind) {
@@ -482,6 +577,16 @@ gboolean shot_redo(Shot *shot)
         break;
     }
     g_array_append_val(shot->undo_stack, edit);
+}
+
+gboolean shot_redo(Shot *shot)
+{
+    if (!shot_can_redo(shot))
+        return FALSE;
+    do {
+        redo_one(shot);
+    } while (shot_can_redo(shot) &&
+             g_array_index(shot->redo_stack, Edit, shot->redo_stack->len - 1).chain);
     return TRUE;
 }
 

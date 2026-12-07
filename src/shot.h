@@ -35,6 +35,12 @@ typedef struct {
     GPtrArray *frames; /* of Drawing*, not owned */
     guint frame;       /* the frame the sheet is on, or frames->len for the blank row after it */
 
+    /* The first and last frame marked for playback to loop over, or -1 for
+     * none. Marks follow their frames as frames are added and taken away, and
+     * aren't edits: they are not undone, saved, or counted as changes. */
+    int mark_first;
+    int mark_last;
+
     /* Undo history, oldest first. Only the shot_ functions below that say they
      * can be undone record edits, so anything else that changes drawings or
      * frames must forget it. */
@@ -83,6 +89,12 @@ gboolean shot_select_frame(Shot *shot, guint frame);
  * frame is out of range or the frame already shows that drawing. */
 gboolean shot_set_frame_drawing(Shot *shot, guint frame, guint index);
 
+/* Shoots the drawing at index on the given number of consecutive frames
+ * starting at frame, changing the frames that exist and adding frames past the
+ * end. Undone and redone as one edit. The sheet ends on the last of the frames.
+ * Returns FALSE if index or frame is out of range or no frame changed. */
+gboolean shot_shoot_drawing(Shot *shot, guint frame, guint index, guint frames);
+
 /* Holds the run frame is in for one frame more, pushing the frames after it
  * down, or one fewer, which a run of a single frame can't do. Can be undone. */
 gboolean shot_hold_more(Shot *shot, guint frame);
@@ -95,6 +107,19 @@ gboolean shot_hold_less(Shot *shot, guint frame);
  * it, which has no frame. */
 gboolean shot_delete_frame(Shot *shot, guint frame);
 gboolean shot_insert_frame(Shot *shot, guint frame);
+
+/* Marks frame as where playback starts or where it ends, or removes the marks.
+ * Marking a first frame after the last mark, or a last frame before the first,
+ * removes the other mark. Return FALSE, doing nothing, on the blank row or past
+ * it, or when there are no marks to clear. */
+gboolean shot_mark_first(Shot *shot, guint frame);
+gboolean shot_mark_last(Shot *shot, guint frame);
+gboolean shot_clear_marks(Shot *shot);
+
+/* The frames playback loops over: those between the marks, counting a missing
+ * mark as the start or end of the sheet. Returns FALSE if the sheet has no
+ * frames. */
+gboolean shot_play_range(const Shot *shot, guint *first, guint *last);
 
 /* Goes to the first drawing and the first frame showing it, as when a shot is
  * opened. */

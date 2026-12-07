@@ -1011,6 +1011,248 @@ static void test_insert_frame_opens_a_frame_showing_the_same_drawing(void)
     shot_free(shot);
 }
 
+static void test_shoot_on_twos_fills_two_frames_each(void)
+{
+    Shot *shot = shot_on_twos(3);
+    guint at = xsheet_frame_count(shot); /* the blank row */
+
+    /* 8 and 7 and 6 typed back down on twos: the ball returns. */
+    g_assert_true(shot_shoot_drawing(shot, at, 1, 2));
+    g_assert_cmpuint(shot->frame, ==, at + 1);
+    g_assert_true(shot_shoot_drawing(shot, at + 2, 0, 2));
+    assert_sheet(shot, "1 1 2 2 3 3 2 2 1 1");
+    g_assert_cmpuint(shot_count(shot), ==, 3);
+    g_assert_cmpuint(shot->current, ==, 0);
+
+    /* Over frames that exist it replaces them, and a number can run off the end. */
+    g_assert_true(shot_shoot_drawing(shot, 3, 2, 2));
+    assert_sheet(shot, "1 1 2 3 3 3 2 2 1 1");
+    g_assert_true(shot_shoot_drawing(shot, 9, 2, 2));
+    assert_sheet(shot, "1 1 2 3 3 3 2 2 1 3 3");
+    shot_free(shot);
+}
+
+static void test_shoot_one_frame_is_a_plain_set(void)
+{
+    Shot *shot = shot_on_twos(2);
+
+    g_assert_true(shot_shoot_drawing(shot, 1, 1, 1));
+    assert_sheet(shot, "1 2 2 2");
+    g_assert_cmpuint(shot->frame, ==, 1);
+    g_assert_false(shot_shoot_drawing(shot, 1, 1, 1));
+    g_assert_false(shot_shoot_drawing(shot, 1, 5, 2)); /* no such drawing */
+    g_assert_false(shot_shoot_drawing(shot, 9, 0, 2)); /* past the blank row */
+    assert_sheet(shot, "1 2 2 2");
+    shot_free(shot);
+}
+
+static void test_a_shot_of_two_frames_is_one_undo(void)
+{
+    Shot *shot = shot_on_twos(3);
+    guint64 before = shot_edit_state(shot);
+
+    shot_shoot_drawing(shot, 6, 1, 2);
+    shot_shoot_drawing(shot, 8, 0, 2);
+    assert_sheet(shot, "1 1 2 2 3 3 2 2 1 1");
+
+    g_assert_true(shot_undo(shot));
+    assert_sheet(shot, "1 1 2 2 3 3 2 2");
+    g_assert_true(shot_undo(shot));
+    assert_sheet(shot, "1 1 2 2 3 3");
+    g_assert_false(shot_can_undo(shot));
+    g_assert_cmpuint(shot_edit_state(shot), ==, before);
+
+    g_assert_true(shot_redo(shot));
+    assert_sheet(shot, "1 1 2 2 3 3 2 2");
+    g_assert_true(shot_redo(shot));
+    assert_sheet(shot, "1 1 2 2 3 3 2 2 1 1");
+    g_assert_false(shot_can_redo(shot));
+    shot_free(shot);
+}
+
+static void test_a_shot_that_changes_one_frame_still_undoes_cleanly(void)
+{
+    Shot *shot = shot_on_twos(2);
+
+    /* Frame 2 already shows drawing 2, so only frame 3 changes. */
+    shot_set_frame_drawing(shot, 3, 0);
+    shot_forget_history(shot);
+    g_assert_true(shot_shoot_drawing(shot, 2, 1, 2));
+    assert_sheet(shot, "1 1 2 2");
+    g_assert_true(shot_undo(shot));
+    assert_sheet(shot, "1 1 2 1");
+    g_assert_false(shot_can_undo(shot)); /* the edit before the history was cleared */
+
+    shot_set_frame_drawing(shot, 0, 1);       /* 2 1 2 1 */
+    shot_shoot_drawing(shot, 1, 1, 2);         /* 2 2 2 1: one frame changed, one already was */
+    shot_shoot_drawing(shot, 3, 1, 2);         /* 2 2 2 2 2: one changed, one added */
+    assert_sheet(shot, "2 2 2 2 2");
+    g_assert_true(shot_undo(shot));
+    assert_sheet(shot, "2 2 2 1");
+    g_assert_true(shot_undo(shot));
+    assert_sheet(shot, "2 1 2 1");
+    g_assert_true(shot_undo(shot));
+    assert_sheet(shot, "1 1 2 1");
+    g_assert_false(shot_can_undo(shot));
+    shot_free(shot);
+}
+
+static void assert_range(const Shot *shot, guint first, guint last)
+{
+    guint f = 99, l = 99;
+
+    g_assert_true(shot_play_range(shot, &f, &l));
+    g_assert_cmpuint(f, ==, first);
+    g_assert_cmpuint(l, ==, last);
+}
+
+static void assert_marks(const Shot *shot, int first, int last)
+{
+    g_assert_cmpint(shot->mark_first, ==, first);
+    g_assert_cmpint(shot->mark_last, ==, last);
+}
+
+static void test_play_range_is_the_whole_shot_until_marked(void)
+{
+    Shot *shot = shot_on_twos(8); /* 16 frames */
+
+    assert_range(shot, 0, 15);
+    assert_marks(shot, -1, -1);
+    g_assert_false(shot_clear_marks(shot));
+
+    g_assert_true(shot_mark_first(shot, 7));
+    assert_range(shot, 7, 15);
+    g_assert_true(shot_mark_last(shot, 13));
+    assert_range(shot, 7, 13);
+    g_assert_true(shot_clear_marks(shot));
+    assert_range(shot, 0, 15);
+    g_assert_true(shot_mark_last(shot, 3));
+    assert_range(shot, 0, 3);
+
+    g_assert_false(shot_mark_first(shot, 16)); /* the blank row can't be marked */
+    g_assert_false(shot_mark_last(shot, 40));
+    assert_marks(shot, -1, 3);
+    shot_free(shot);
+}
+
+static void test_marks_are_not_edits(void)
+{
+    Shot *shot = shot_on_twos(3);
+    guint64 before = shot_edit_state(shot);
+
+    shot_mark_first(shot, 1);
+    shot_mark_last(shot, 4);
+    g_assert_cmpuint(shot_edit_state(shot), ==, before);
+    g_assert_false(shot_can_undo(shot));
+    shot_clear_marks(shot);
+    shot_free(shot);
+}
+
+static void test_marking_past_the_other_mark_removes_it(void)
+{
+    Shot *shot = shot_on_twos(8);
+
+    shot_mark_first(shot, 4);
+    shot_mark_last(shot, 9);
+    shot_mark_first(shot, 11); /* after the last mark */
+    assert_marks(shot, 11, -1);
+    shot_mark_last(shot, 6); /* before the first mark */
+    assert_marks(shot, -1, 6);
+    shot_mark_first(shot, 6); /* a single frame is a fine range */
+    assert_marks(shot, 6, 6);
+    assert_range(shot, 6, 6);
+    shot_free(shot);
+}
+
+static void test_marks_follow_their_frames(void)
+{
+    Shot *shot = shot_on_twos(8);
+
+    shot_mark_first(shot, 7);
+    shot_mark_last(shot, 13);
+
+    shot_insert_frame(shot, 2);
+    assert_marks(shot, 8, 14);
+    shot_delete_frame(shot, 0);
+    assert_marks(shot, 7, 13);
+    shot_insert_frame(shot, 7); /* opened at the first mark: it moves down with its frame */
+    assert_marks(shot, 8, 14);
+    shot_insert_frame(shot, 15); /* after the last mark: no change */
+    assert_marks(shot, 8, 14);
+    shot_delete_frame(shot, 15);
+    shot_delete_frame(shot, 10); /* inside the range: it shrinks */
+    assert_marks(shot, 8, 13);
+
+    /* The marks aren't undone, but they move as the frames do. */
+    g_assert_true(shot_undo(shot));
+    assert_marks(shot, 8, 14);
+    g_assert_true(shot_redo(shot));
+    assert_marks(shot, 8, 13);
+    shot_free(shot);
+}
+
+static void test_marks_go_when_their_frames_do(void)
+{
+    Shot *shot = shot_on_twos(6); /* 12 frames */
+
+    shot_mark_first(shot, 3);
+    shot_mark_last(shot, 3);
+    shot_delete_frame(shot, 3);
+    assert_marks(shot, -1, -1);
+
+    shot_mark_first(shot, 5);
+    shot_mark_last(shot, 6);
+    shot_delete_frame(shot, 6); /* the last frame marked: the one before is the end now */
+    assert_marks(shot, 5, 5);
+    shot_delete_frame(shot, 5);
+    assert_marks(shot, -1, -1);
+
+    shot_mark_first(shot, 4);
+    shot_delete_frame(shot, 4); /* the first mark stays on the frame that moved up */
+    assert_marks(shot, 4, -1);
+    shot_mark_first(shot, 7); /* 8 frames are left, 0 to 7 */
+    shot_delete_frame(shot, 7);
+    assert_marks(shot, -1, -1); /* nothing left to start from */
+
+    shot_mark_last(shot, 0);
+    shot_delete_frame(shot, 0);
+    assert_marks(shot, -1, -1);
+    shot_free(shot);
+}
+
+static void test_marks_follow_added_and_deleted_drawings(void)
+{
+    Shot *shot = shot_on_twos(3); /* 1 1 2 2 3 3 */
+
+    shot_mark_first(shot, 4);
+    shot_mark_last(shot, 5);
+    shot_go_to(shot, 0);
+    shot_select_frame(shot, 0);
+    shot_add_drawing(shot); /* two frames after drawing 1's run */
+    assert_marks(shot, 6, 7);
+    g_assert_true(shot_undo(shot));
+    assert_marks(shot, 4, 5);
+    g_assert_true(shot_redo(shot));
+    assert_marks(shot, 6, 7);
+
+    shot_go_to(shot, 1);
+    shot_delete_drawing(shot); /* drops frames 2 and 3 */
+    assert_marks(shot, 4, 5);
+    assert_range(shot, 4, 5);
+    shot_free(shot);
+}
+
+static void test_playback_loops_over_a_range(void)
+{
+    /* Frames 8 to 14 (counting from 0, 7 to 13): 7 frames, then round again. */
+    g_assert_cmpuint(xsheet_frame_in_range(0, 7, 13), ==, 7);
+    g_assert_cmpuint(xsheet_frame_in_range(41667, 7, 13), ==, 8);
+    g_assert_cmpuint(xsheet_frame_in_range(6 * 41667, 7, 13), ==, 13);
+    g_assert_cmpuint(xsheet_frame_in_range(7 * 41667, 7, 13), ==, 7);
+    g_assert_cmpuint(xsheet_frame_in_range(15 * 41667, 7, 13), ==, 8);
+    g_assert_cmpuint(xsheet_frame_in_range(123456, 5, 5), ==, 5);
+}
+
 /* Drawing 1 on frames 1 to 3, drawing 2 on 4, drawing 3 on 5 and 6. */
 static Shot *make_timed_shot(void)
 {
@@ -1177,6 +1419,17 @@ int main(int argc, char **argv)
     g_test_add_func("/sheet/delete-frame-undo", test_delete_frame_undo_redo);
     g_test_add_func("/sheet/delete-last-frame-of-drawing", test_deleting_the_last_frame_of_a_drawing_keeps_the_drawing);
     g_test_add_func("/sheet/insert-frame", test_insert_frame_opens_a_frame_showing_the_same_drawing);
+    g_test_add_func("/sheet/shoot-twos", test_shoot_on_twos_fills_two_frames_each);
+    g_test_add_func("/sheet/shoot-ones", test_shoot_one_frame_is_a_plain_set);
+    g_test_add_func("/sheet/shoot-undo", test_a_shot_of_two_frames_is_one_undo);
+    g_test_add_func("/sheet/shoot-partial-undo", test_a_shot_that_changes_one_frame_still_undoes_cleanly);
+    g_test_add_func("/marks/range", test_play_range_is_the_whole_shot_until_marked);
+    g_test_add_func("/marks/not-edits", test_marks_are_not_edits);
+    g_test_add_func("/marks/other-mark", test_marking_past_the_other_mark_removes_it);
+    g_test_add_func("/marks/follow-frames", test_marks_follow_their_frames);
+    g_test_add_func("/marks/go-with-frames", test_marks_go_when_their_frames_do);
+    g_test_add_func("/marks/drawings", test_marks_follow_added_and_deleted_drawings);
+    g_test_add_func("/xsheet/range-playback", test_playback_loops_over_a_range);
     g_test_add_func("/xsheet/frames-to-drawings", test_xsheet_maps_frames_to_drawings);
     g_test_add_func("/xsheet/playback-clock", test_playback_frame_follows_the_clock);
     g_test_add_func("/xsheet/layout", test_xsheet_layout);

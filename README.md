@@ -28,9 +28,12 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | `Space`                          | Play the shot at 24 frames a second, and stop again |
 | Click a row of the exposure sheet | Put the sheet on that frame and go to its drawing |
 | `↑` / `↓`                        | Move the sheet up or down a frame       |
-| Type a number, then `Enter`      | Shoot that drawing on the frame the sheet is on, and move down a frame |
+| Type a number, then `Enter`      | Shoot that drawing on the frame the sheet is on (and the next, on twos), and move down past them |
+| **Ones** / **Twos** in the title bar, or `T` | Make each number typed fill one frame, or two |
 | Click **+** / **−** on a run's first row of the sheet | Hold that run one frame more / fewer |
 | `+` / `-`                        | The same, for the run the sheet is on   |
+| `[` / `]`                        | Mark the frame the sheet is on as the first / last frame to play |
+| `\`                              | Clear the marks, to play the whole shot again |
 | `Delete` / `Insert`              | Take the frame the sheet is on off the sheet, closing the gap / open a frame there |
 | **File** menu, or `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` | New, Open, Save, Save As |
 | `Ctrl+Q`                         | Quit                                    |
@@ -57,7 +60,11 @@ on (or at the end, if it is on the blank row).
 The blue frame is where the sheet is. Click any frame to put it there, or use
 `↑` and `↓`; the drawing shot there becomes the one on screen. To shoot a drawing
 on that frame, type its number and press `Enter`: the frame changes, and the
-sheet moves down so the next number can follow at once. Drawings can be shot as
+sheet moves down so the next number can follow at once. The **Ones** / **Twos**
+switch in the title bar (or `T`) sets how many frames a number fills. On twos,
+which it starts on, the number goes on the frame the sheet is on and the one
+after it, replacing what was there or adding frames at the end, and the sheet
+moves down two; on ones it fills just the one. Either way it is one undo. Drawings can be shot as
 often as you like, so after drawing 9, typing 8, 7, 6 down to 1 on the frames
 after it plays the ball back the way it came. The blank row after the last frame
 adds a frame instead of changing one, and `Backspace` takes back the last digit you
@@ -76,7 +83,13 @@ this can be undone like any other edit.
 
 `Space` plays the shot from its first frame at 24 frames a second, one drawing
 after another down the sheet, and loops until you press `Space` again (or `Esc`,
-or click or edit anything). The light box is off while it plays, the frame on
+or click or edit anything). To loop just a stretch, put the sheet on a frame and
+press `[` to mark it as the first frame to play, then on another and press `]`
+for the last; marking one end alone plays from there to the start or end of the
+shot. The marked frames are boxed in green, the rest fade back, and the title
+bar gives their numbers. `\` clears the marks. The marks stay on their frames
+as you add and remove frames, can be moved while the shot plays (`[` and `]` mark
+the frame being shown), and are not saved with the shot or undone. The light box is off while it plays, the frame on
 screen is marked in darker orange on the sheet, and it stops on the frame it was
 showing.
 

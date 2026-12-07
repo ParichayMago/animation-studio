@@ -59,6 +59,10 @@ int xsheet_first_frame(const Shot *shot, guint index);
  * given number of frames began. Playback loops. */
 guint xsheet_frame_at_time(gint64 elapsed_us, guint frames);
 
+/* The frame showing elapsed_us microseconds after playback began, looping over
+ * the frames from first to last. */
+guint xsheet_frame_in_range(gint64 elapsed_us, guint first, guint last);
+
 /* Height of the sheet, with its blank row. */
 int xsheet_height(guint frames);
 

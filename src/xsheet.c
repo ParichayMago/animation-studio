@@ -34,6 +34,11 @@ guint xsheet_frame_at_time(gint64 elapsed_us, guint frames)
     return (guint)((elapsed_us * XSHEET_FRAMES_PER_SECOND / G_USEC_PER_SEC) % frames);
 }
 
+guint xsheet_frame_in_range(gint64 elapsed_us, guint first, guint last)
+{
+    return first + xsheet_frame_at_time(elapsed_us, last - first + 1);
+}
+
 int xsheet_height(guint frames)
 {
     return ((int)frames + 1) * XSHEET_ROW_HEIGHT;

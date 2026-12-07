@@ -37,6 +37,11 @@ typedef struct {
     guint tick_id;
     gboolean space_down; /* so holding the space bar doesn't toggle playback repeatedly */
 
+    /* How many frames each drawing number typed on the sheet fills: 1 or 2. */
+    guint step;
+    GtkWidget *ones_button;
+    GtkWidget *twos_button;
+
     /* The drawing number being typed for the frame the sheet is on, as digits. */
     char entry[6];
     guint entry_len;
@@ -59,13 +64,24 @@ static void set_action_enabled(App *app, const char *name, gboolean enabled)
     g_simple_action_set_enabled(G_SIMPLE_ACTION(action), enabled);
 }
 
+static void update_frame_actions(App *app)
+{
+    gboolean on_frame = app->shot->frame < app->shot->frames->len;
+
+    set_action_enabled(app, "delete-frame", on_frame);
+    set_action_enabled(app, "insert-frame", on_frame);
+    set_action_enabled(app, "mark-first", on_frame);
+    set_action_enabled(app, "mark-last", on_frame);
+    set_action_enabled(app, "clear-marks",
+                       app->shot->mark_first >= 0 || app->shot->mark_last >= 0);
+}
+
 static void update_title(App *app)
 {
     set_action_enabled(app, "undo", shot_can_undo(app->shot));
     set_action_enabled(app, "redo", shot_can_redo(app->shot));
     set_action_enabled(app, "delete-drawing", shot_can_delete_drawing(app->shot));
-    set_action_enabled(app, "delete-frame", app->shot->frame < app->shot->frames->len);
-    set_action_enabled(app, "insert-frame", app->shot->frame < app->shot->frames->len);
+    update_frame_actions(app);
 
     char *name = app->path ? g_filename_display_basename(app->path) : g_strdup("Untitled");
     char *title = g_strdup_printf("%s%s", is_modified(app) ? "*" : "", name);
@@ -77,11 +93,18 @@ static void update_title(App *app)
     g_free(name);
 
     guint frames = xsheet_frame_count(app->shot);
-    char *subtitle = g_strdup_printf("Drawing %u of %u \u00b7 %u %s%s%s", app->shot->current + 1,
+    guint first, last;
+    char *range = NULL;
+
+    if ((app->shot->mark_first >= 0 || app->shot->mark_last >= 0) &&
+        shot_play_range(app->shot, &first, &last))
+        range = g_strdup_printf(" \u00b7 frames %u\u2013%u marked", first + 1, last + 1);
+    char *subtitle = g_strdup_printf("Drawing %u of %u \u00b7 %u %s%s%s%s", app->shot->current + 1,
                                      shot_count(app->shot), frames,
-                                     frames == 1 ? "frame" : "frames",
+                                     frames == 1 ? "frame" : "frames", range ? range : "",
                                      app->playing ? " \u00b7 playing" : "",
                                      app->light_box ? "" : " \u00b7 light box off");
+    g_free(range);
     gtk_header_bar_set_subtitle(GTK_HEADER_BAR(app->header), subtitle);
     g_free(subtitle);
 }
@@ -127,8 +150,7 @@ static void on_xsheet_adjustment_changed(GtkAdjustment *adj, gpointer user_data)
 
 static void update_xsheet(App *app)
 {
-    set_action_enabled(app, "delete-frame", app->shot->frame < app->shot->frames->len);
-    set_action_enabled(app, "insert-frame", app->shot->frame < app->shot->frames->len);
+    update_frame_actions(app);
     gtk_widget_set_size_request(app->xsheet, XSHEET_WIDTH,
                                 xsheet_height(xsheet_frame_count(app->shot)));
     gtk_widget_queue_draw(app->xsheet);
@@ -192,7 +214,11 @@ static gboolean on_playback_tick(GtkWidget *widget, GdkFrameClock *clock, gpoint
 
     if (app->play_start < 0)
         app->play_start = now;
-    guint frame = xsheet_frame_at_time(now - app->play_start, xsheet_frame_count(app->shot));
+    guint first, last;
+
+    if (!shot_play_range(app->shot, &first, &last))
+        return G_SOURCE_CONTINUE;
+    guint frame = xsheet_frame_in_range(now - app->play_start, first, last);
     if (frame != app->play_frame)
         show_playback_frame(app, frame);
     return G_SOURCE_CONTINUE;
@@ -200,7 +226,9 @@ static gboolean on_playback_tick(GtkWidget *widget, GdkFrameClock *clock, gpoint
 
 static void start_playback(App *app)
 {
-    if (app->playing || xsheet_frame_count(app->shot) == 0)
+    guint first, last;
+
+    if (app->playing || !shot_play_range(app->shot, &first, &last))
         return;
     app->stroke = NULL;
     app->entry_len = 0;
@@ -208,7 +236,7 @@ static void start_playback(App *app)
     app->play_start = -1;
     app->cache_valid = FALSE;
     app->tick_id = gtk_widget_add_tick_callback(app->canvas, on_playback_tick, app, NULL);
-    show_playback_frame(app, 0);
+    show_playback_frame(app, first);
     update_title(app);
     gtk_widget_queue_draw(app->canvas);
 }
@@ -478,6 +506,10 @@ typedef struct {
     gboolean cursor;    /* the sheet is on this frame */
     gboolean playhead;  /* playback is showing this frame */
     const char *entry;  /* the drawing number being typed here, or NULL */
+    gboolean marked;    /* some frames are marked for playback */
+    gboolean in_range;  /* between the marks, so played */
+    gboolean first_mark;
+    gboolean last_mark;
 } XSheetRow;
 
 static void draw_xsheet_row(GtkWidget *widget, cairo_t *cr, const XSheetRow *r)
@@ -546,6 +578,27 @@ static void draw_xsheet_row(GtkWidget *widget, cairo_t *cr, const XSheetRow *r)
     cairo_line_to(cr, XSHEET_FRAME_WIDTH - 0.5, row.y + row.height);
     cairo_stroke(cr);
 
+    if (r->marked && !r->blank) {
+        if (!r->in_range) {
+            /* Frames that playback skips fade into the desk. */
+            cairo_set_source_rgba(cr, 0.33, 0.34, 0.36, 0.45);
+            cairo_rectangle(cr, row.x, row.y, row.width, row.height);
+            cairo_fill(cr);
+        } else {
+            cairo_set_source_rgb(cr, 0.12, 0.60, 0.33);
+            cairo_rectangle(cr, row.x, row.y, 4, row.height);
+            cairo_fill(cr);
+            if (r->first_mark) {
+                cairo_rectangle(cr, row.x, row.y, row.width, 2);
+                cairo_fill(cr);
+            }
+            if (r->last_mark) {
+                cairo_rectangle(cr, row.x, row.y + row.height - 2, row.width, 2);
+                cairo_fill(cr);
+            }
+        }
+    }
+
     if (r->cursor) {
         cairo_set_source_rgb(cr, 0.15, 0.40, 0.85);
         cairo_set_line_width(cr, 2);
@@ -582,6 +635,10 @@ static gboolean on_xsheet_draw(GtkWidget *widget, cairo_t *cr, gpointer user_dat
     if (last < 0)
         last = (int)frames;
 
+    guint range_first = 0, range_last = 0;
+    gboolean marked = (shot->mark_first >= 0 || shot->mark_last >= 0) &&
+                      shot_play_range(shot, &range_first, &range_last);
+
     app->entry[app->entry_len] = '\0';
     for (int frame = first; frame <= last; frame++) {
         XSheetRow row = { .frame = (guint)frame, .blank = (guint)frame >= frames };
@@ -596,6 +653,10 @@ static gboolean on_xsheet_draw(GtkWidget *widget, cairo_t *cr, gpointer user_dat
                 row.run_length = shot_run_end(shot, (guint)frame) - (guint)frame;
             row.current = drawing == shot_current_drawing(shot);
         }
+        row.marked = marked;
+        row.in_range = (guint)frame >= range_first && (guint)frame <= range_last;
+        row.first_mark = frame == shot->mark_first;
+        row.last_mark = frame == shot->mark_last;
         row.cursor = !app->playing && (guint)frame == shot->frame;
         row.playhead = app->playing && (guint)frame == app->play_frame;
         row.entry = row.cursor && app->entry_len > 0 ? app->entry : NULL;
@@ -687,6 +748,42 @@ static void on_delete_frame(GSimpleAction *action, GVariant *parameter, gpointer
     stop_playback(app);
     if (shot_delete_frame(app->shot, app->shot->frame))
         show_current_drawing(app);
+}
+
+static void on_mark_first(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    if (shot_mark_first(app->shot, app->shot->frame)) {
+        update_title(app);
+        gtk_widget_queue_draw(app->xsheet);
+    }
+}
+
+static void on_mark_last(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    if (shot_mark_last(app->shot, app->shot->frame)) {
+        update_title(app);
+        gtk_widget_queue_draw(app->xsheet);
+    }
+}
+
+static void on_clear_marks(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    if (shot_clear_marks(app->shot)) {
+        update_title(app);
+        gtk_widget_queue_draw(app->xsheet);
+    }
 }
 
 static void on_insert_frame(GSimpleAction *action, GVariant *parameter, gpointer user_data)
@@ -915,6 +1012,12 @@ static GtkWidget *edit_menu_button(void)
     g_menu_append(frame, "Delete _Frame", "win.delete-frame");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(frame));
     g_object_unref(frame);
+    GMenu *marks = g_menu_new();
+    g_menu_append(marks, "Mark _First Frame", "win.mark-first");
+    g_menu_append(marks, "Mark _Last Frame", "win.mark-last");
+    g_menu_append(marks, "_Clear Marks", "win.clear-marks");
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(marks));
+    g_object_unref(marks);
     GMenu *drawing = g_menu_new();
     g_menu_append(drawing, "_Delete Drawing", "win.delete-drawing");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(drawing));
@@ -957,8 +1060,9 @@ static gboolean type_digit(App *app, int digit)
     return TRUE;
 }
 
-/* Shoots the drawing whose number was typed on the frame the sheet is on, then
- * moves down to the next frame so the next number can be typed straight away. */
+/* Shoots the drawing whose number was typed on the frame the sheet is on, and
+ * on the frame after it too when on twos, then moves down past them so the next
+ * number can be typed straight away. */
 static void commit_entry(App *app)
 {
     guint number = 0;
@@ -974,9 +1078,21 @@ static void commit_entry(App *app)
         gtk_widget_queue_draw(app->xsheet);
         return;
     }
-    shot_set_frame_drawing(app->shot, app->shot->frame, number - 1);
-    shot_select_frame(app->shot, app->shot->frame + 1);
+    guint start = app->shot->frame;
+
+    shot_shoot_drawing(app->shot, start, number - 1, app->step);
+    shot_select_frame(app->shot, MIN(start + app->step, app->shot->frames->len));
     show_current_drawing(app);
+}
+
+static void on_step_toggled(GtkToggleButton *button, gpointer user_data)
+{
+    App *app = user_data;
+
+    if (gtk_toggle_button_get_active(button))
+        app->step = button == GTK_TOGGLE_BUTTON(app->twos_button) ? 2 : 1;
+    if (app->xsheet != NULL)
+        gtk_widget_queue_draw(app->xsheet);
 }
 
 static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
@@ -1080,6 +1196,12 @@ static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
         stop_playback(app);
         changed = shot_go_to(app->shot, shot_count(app->shot) - 1);
         break;
+    case GDK_KEY_t:
+    case GDK_KEY_T:
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->step == 2 ? app->ones_button
+                                                                      : app->twos_button),
+                                     TRUE);
+        return TRUE;
     case GDK_KEY_o:
     case GDK_KEY_O:
         app->light_box = !app->light_box;
@@ -1120,6 +1242,9 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { .name = "delete-drawing", .activate = on_delete_drawing },
         { .name = "delete-frame", .activate = on_delete_frame },
         { .name = "insert-frame", .activate = on_insert_frame },
+        { .name = "mark-first", .activate = on_mark_first },
+        { .name = "mark-last", .activate = on_mark_last },
+        { .name = "clear-marks", .activate = on_clear_marks },
     };
     static const struct {
         const char *action;
@@ -1135,6 +1260,9 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { "win.delete-drawing", { "<Control>Delete", NULL } },
         { "win.delete-frame", { "Delete", "KP_Delete", NULL } },
         { "win.insert-frame", { "Insert", "KP_Insert", NULL } },
+        { "win.mark-first", { "bracketleft", NULL } },
+        { "win.mark-last", { "bracketright", NULL } },
+        { "win.clear-marks", { "backslash", NULL } },
     };
 
     app->window = gtk_application_window_new(gtk_app);
@@ -1161,6 +1289,26 @@ static void create_window(App *app, GtkApplication *gtk_app)
     gtk_widget_set_can_focus(add_button, FALSE);
     g_signal_connect(add_button, "clicked", G_CALLBACK(on_add_drawing_clicked), app);
     gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), add_button);
+
+    /* Whether a number typed on the sheet fills one frame or two. */
+    app->ones_button = gtk_radio_button_new_with_label(NULL, "Ones");
+    app->twos_button = gtk_radio_button_new_with_label_from_widget(
+        GTK_RADIO_BUTTON(app->ones_button), "Twos");
+    GtkWidget *step_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(step_box), "linked");
+    GtkWidget *step_buttons[] = { app->ones_button, app->twos_button };
+    for (gsize i = 0; i < G_N_ELEMENTS(step_buttons); i++) {
+        gtk_toggle_button_set_mode(GTK_TOGGLE_BUTTON(step_buttons[i]), FALSE);
+        gtk_widget_set_can_focus(step_buttons[i], FALSE);
+        gtk_box_pack_start(GTK_BOX(step_box), step_buttons[i], FALSE, FALSE, 0);
+        g_signal_connect(step_buttons[i], "toggled", G_CALLBACK(on_step_toggled), app);
+    }
+    gtk_widget_set_tooltip_text(step_box,
+                                "Whether each drawing number typed on the sheet fills one frame "
+                                "(ones) or two (twos)\nPress T to switch");
+    gtk_toggle_button_set_active(
+        GTK_TOGGLE_BUTTON(app->step == 2 ? app->twos_button : app->ones_button), TRUE);
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), step_box);
 
     app->canvas = gtk_drawing_area_new();
     gtk_widget_set_size_request(app->canvas, 320, 240);
@@ -1197,10 +1345,11 @@ static void create_window(App *app, GtkApplication *gtk_app)
     gtk_widget_set_tooltip_text(app->xsheet,
                                 "Exposure sheet: the drawing shot on each frame\n"
                                 "Click a frame, type a drawing number and press Enter "
-                                "to shoot that drawing there\n"
+                                "to shoot that drawing there (on two frames when on twos)\n"
                                 "\u2212 and + hold a run of frames for fewer or more "
                                 "(or press - and +)\n"
-                                "Press the space bar to play the shot at 24 frames a second");
+                                "Press the space bar to play the shot at 24 frames a second\n"
+                                "[ and ] mark the first and last frame to play, \\ clears the marks");
     g_signal_connect(app->xsheet, "draw", G_CALLBACK(on_xsheet_draw), app);
     g_signal_connect(app->xsheet, "button-press-event", G_CALLBACK(on_xsheet_button_press), app);
 
@@ -1272,6 +1421,7 @@ int main(int argc, char **argv)
     App app = { 0 };
     app.shot = shot_new();
     app.light_box = TRUE;
+    app.step = 2;
 
     /* Each run is its own process with its own window and shot. */
     GtkApplication *gtk_app = gtk_application_new(
