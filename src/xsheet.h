@@ -6,20 +6,23 @@
 #include "shot.h"
 
 /* Layout of the exposure sheet down the right side of the window: one row per
- * frame, the frame number on the left and beside it the drawing shot on that
- * frame, with one blank row after the last for adding frames. A drawing's
- * number is written on the first frame of each run of frames it is shot for,
- * and a line carries it down the rest of the run. Those first rows also have a
- * button each to hold the run for one frame fewer or more. */
+ * frame, the frame number on the left and beside it a column for each level
+ * with the drawing of that level shot on that frame, with one blank row after
+ * the longest column for adding frames. A drawing's number is written on the
+ * first frame of each run of frames it is shot for, and a line carries it down
+ * the rest of the run. Those first rows also have a button each to hold the run
+ * for one frame fewer or more. Above the rows, outside the scrolling part of the
+ * window, a header names the columns. */
 
 #define XSHEET_ROW_HEIGHT 24
+#define XSHEET_HEADER_HEIGHT 24
 #define XSHEET_FRAME_WIDTH 36
 #define XSHEET_DRAWING_WIDTH 52
 #define XSHEET_BUTTON_WIDTH 22
 #define XSHEET_BUTTON_GAP 2
 #define XSHEET_PADDING 4
-#define XSHEET_WIDTH                                                              \
-    (XSHEET_FRAME_WIDTH + XSHEET_DRAWING_WIDTH + XSHEET_PADDING + 2 * XSHEET_BUTTON_WIDTH + \
+#define XSHEET_COLUMN_WIDTH                                                       \
+    (XSHEET_DRAWING_WIDTH + XSHEET_PADDING + 2 * XSHEET_BUTTON_WIDTH +            \
      XSHEET_BUTTON_GAP + XSHEET_PADDING)
 
 /* Playback speed, and the sheet draws a heavier line after every this many
@@ -43,14 +46,18 @@ typedef enum {
 typedef struct {
     XSheetPart part;
     int frame;   /* the row, which is the shot's frame count for the blank row; -1 for NONE */
-    int drawing; /* the drawing shot on that frame, or -1 for the blank row and NONE */
+    int level;   /* the column; the selected level for a click on the frame numbers; -1 for NONE */
+    int drawing; /* the drawing of that level shot on that frame, or -1 if the column has none
+                    there (the blank row, and past the column's end) and for NONE */
 } XSheetHit;
 
-/* Frames in the shot. */
+/* Frames in the shot: the rows of the sheet, not counting the blank one. */
 guint xsheet_frame_count(const Shot *shot);
 
-/* The drawing shot on frame, or -1 if the shot has no such frame. */
+/* The drawing of the selected level shot on frame, or -1 if its column has no
+ * such frame; or the same for any level. */
 int xsheet_drawing_at_frame(const Shot *shot, guint frame);
+int xsheet_level_drawing_at_frame(const Shot *shot, guint level, guint frame);
 
 /* The first frame on which drawing index is shot, or -1 if it is on none. */
 int xsheet_first_frame(const Shot *shot, guint index);
@@ -63,6 +70,16 @@ guint xsheet_frame_at_time(gint64 elapsed_us, guint frames);
  * the frames from first to last. */
 guint xsheet_frame_in_range(gint64 elapsed_us, guint first, guint last);
 
+/* Width of the sheet with the given number of levels' columns. */
+int xsheet_width(guint levels);
+
+/* The left edge of a level's column. */
+double xsheet_column_x(guint level);
+
+/* The level whose column contains x, or -1 if x is on the frame numbers or past
+ * the last column. */
+int xsheet_level_at(guint levels, double x);
+
 /* Height of the sheet, with its blank row. */
 int xsheet_height(guint frames);
 
@@ -70,13 +87,13 @@ int xsheet_height(guint frames);
  * none. */
 int xsheet_frame_at(guint frames, double y);
 
-XSheetRect xsheet_row_rect(guint frame);
+XSheetRect xsheet_row_rect(guint levels, guint frame);
 
-/* The button on the row of the first frame of a run; part is
+/* The button on the row of the first frame of a run in a level's column; part is
  * XSHEET_PART_SHORTER or XSHEET_PART_LONGER. */
-XSheetRect xsheet_button_rect(guint first_frame, XSheetPart part);
+XSheetRect xsheet_button_rect(guint level, guint first_frame, XSheetPart part);
 
-/* What is at x, y on the sheet. */
+/* What is at x, y on the sheet (below the header). */
 XSheetHit xsheet_hit(const Shot *shot, double x, double y);
 
 #endif

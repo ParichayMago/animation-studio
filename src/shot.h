@@ -24,16 +24,40 @@ typedef struct {
     GPtrArray *strokes; /* of Stroke*, owned */
 } Drawing;
 
+/* A level is like a cel on the pegs: its own drawings, numbered from 1, and its
+ * own column on the exposure sheet saying which of them is shot on each frame.
+ * Every level shows on the paper at once, the later levels over the earlier. */
 typedef struct {
     GPtrArray *drawings; /* of Drawing*, owned; never empty */
+
+    /* The column: the drawing shot on each frame, in order. A drawing may be on
+     * any number of frames, or none. Frames point at drawings in `drawings`, so
+     * drawings keep their place on the sheet as they are renumbered. A column
+     * may end before the shot does, and then shows nothing on the frames after. */
+    GPtrArray *frames; /* of Drawing*, not owned */
+
+    guint current; /* the drawing last on, kept while another level is selected */
+} Level;
+
+typedef struct {
+    GPtrArray *levels; /* of Level*, owned, lowest first; never empty */
+    guint level;       /* the level being drawn on and edited on the sheet */
+
+    /* The selected level's drawings, column and current drawing. Everything
+     * below that talks of drawings and frames means the selected level's; only
+     * shot_select_level and the edits that add or delete levels change which. */
+    GPtrArray *drawings;
+    GPtrArray *frames;
     guint current;
 
-    /* The exposure sheet: the drawing shot on each frame, in order. A drawing
-     * may be on any number of frames, or none. Frames point at drawings in
-     * `drawings`, so drawings keep their place on the sheet as they are
-     * renumbered. */
-    GPtrArray *frames; /* of Drawing*, not owned */
-    guint frame;       /* the frame the sheet is on, or frames->len for the blank row after it */
+    /* The picture painted underneath every level, fitted to the paper: the path
+     * of a PNG file, or NULL for none. Owned. The shot only remembers the path;
+     * it never reads the file. */
+    char *background;
+
+    /* The row of the sheet the cursor is on, or shot_frame_count() for the blank
+     * row after the longest column. */
+    guint frame;
 
     /* The first and last frame marked for playback to loop over, or -1 for
      * none. Marks follow their frames as frames are added and taken away, and
@@ -58,6 +82,43 @@ Shot *shot_new(void);
 void shot_free(Shot *shot);
 guint shot_count(const Shot *shot);
 Drawing *shot_current_drawing(const Shot *shot);
+
+/* The number of levels, and the number of rows on the sheet: the length of the
+ * longest column. */
+guint shot_level_count(const Shot *shot);
+guint shot_frame_count(const Shot *shot);
+
+/* The drawing shot on frame in the given level's column, or NULL if the column
+ * has ended by then (or there is no such level). */
+Drawing *shot_level_drawing_at(const Shot *shot, guint level, guint frame);
+
+/* The run of frames in a level's column that frame is in, as shot_run_start and
+ * shot_run_end give for the selected level. */
+guint shot_level_run_start(const Shot *shot, guint level, guint frame);
+guint shot_level_run_end(const Shot *shot, guint level, guint frame);
+
+/* Selects another level, staying on the same row of the sheet. The drawing
+ * shot there becomes current, or if the column has ended by then, the one the
+ * level was last on. Returns FALSE, doing nothing, if there is no such level or
+ * it is already selected. */
+gboolean shot_select_level(Shot *shot, guint level);
+
+/* Adds a level above the selected one and selects it. It starts with one blank
+ * drawing, shot on every frame of the sheet so far (or DEFAULT_HOLD frames if
+ * there are none). Can be undone. */
+Level *shot_add_level(Shot *shot);
+
+/* Makes the picture at path the background, or with NULL takes it away. Can be
+ * undone. Returns FALSE, doing nothing, if it already is, or if path is empty or
+ * has a line break in it, which a shot file can't hold. */
+gboolean shot_set_background(Shot *shot, const char *path);
+
+/* Removes the selected level with its drawings and column; the level now at its
+ * place, or else the one below, is selected. Can be undone. Returns FALSE,
+ * doing nothing, when it is the only level, since a shot always has at least
+ * one. */
+gboolean shot_delete_level(Shot *shot);
+gboolean shot_can_delete_level(const Shot *shot);
 
 /* The drawing before the current one, or NULL on the first drawing; and the
  * drawing after it, or NULL on the last. After moving along the sheet (see
@@ -89,13 +150,17 @@ gboolean shot_can_delete_drawing(const Shot *shot);
 guint shot_run_start(const Shot *shot, guint frame);
 guint shot_run_end(const Shot *shot, guint frame);
 
-/* Puts the sheet on frame, or the blank row after the last frame, and makes
- * the drawing shot on that frame current. Returns TRUE if either changed. */
+/* Puts the sheet on frame, or the blank row after the last row, and makes
+ * the drawing shot on that frame current, when the selected level has one
+ * there. Returns TRUE if either changed. */
 gboolean shot_select_frame(Shot *shot, guint frame);
 
-/* Shoots the drawing at index on frame; on the blank row after the last frame
- * that adds a frame. Can be undone. Returns FALSE, doing nothing, if index or
- * frame is out of range or the frame already shows that drawing. */
+/* Shoots the drawing at index on frame; on the frame after the column's last
+ * that adds a frame. On a later row, where the column has already ended, the
+ * frames between are held on the column's last drawing (or on the new drawing,
+ * if the column is empty). Can be undone. Returns FALSE, doing nothing, if index
+ * or frame is out of range (past the blank row of the sheet) or the frame
+ * already shows that drawing. */
 gboolean shot_set_frame_drawing(Shot *shot, guint frame, guint index);
 
 /* Shoots the drawing at index on the given number of consecutive frames
@@ -120,7 +185,9 @@ gboolean shot_insert_frame(Shot *shot, guint frame);
 /* Marks frame as where playback starts or where it ends, or removes the marks.
  * Marking a first frame after the last mark, or a last frame before the first,
  * removes the other mark. Return FALSE, doing nothing, on the blank row or past
- * it, or when there are no marks to clear. */
+ * it, or when there are no marks to clear. Marks are rows of the sheet and play
+ * every level; they move with the frames that edits to the selected level's
+ * column move. */
 gboolean shot_mark_first(Shot *shot, guint frame);
 gboolean shot_mark_last(Shot *shot, guint frame);
 gboolean shot_clear_marks(Shot *shot);
@@ -130,8 +197,8 @@ gboolean shot_clear_marks(Shot *shot);
  * frames. */
 gboolean shot_play_range(const Shot *shot, guint *first, guint *last);
 
-/* Goes to the first drawing and the first frame showing it, as when a shot is
- * opened. */
+/* Goes to the first drawing of the first level and the first frame showing it,
+ * as when a shot is opened. */
 void shot_reset_view(Shot *shot);
 
 /* Starts a stroke on the current drawing. Can be undone; points added to the

@@ -108,8 +108,9 @@ static void test_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 3\n"
-                    "drawings 2\n"
+                    "animation-studio-shot 5\n"
+                    "levels 1\n"
+                    "level 1 drawings 2\n"
                     "drawing 1 strokes 1\n"
                     "stroke 1 points 2\n"
                     "1.50 2.00\n"
@@ -222,6 +223,303 @@ static void test_frames_round_trip(void)
     shot_free(shot);
 }
 
+static char *level_sheet(const Shot *shot, guint level)
+{
+    const Level *l = g_ptr_array_index(shot->levels, level);
+    GString *out = g_string_new(NULL);
+
+    for (guint f = 0; f < l->frames->len; f++) {
+        guint index = 0;
+
+        g_ptr_array_find(l->drawings, g_ptr_array_index(l->frames, f), &index);
+        g_string_append_printf(out, "%s%u", f > 0 ? " " : "", index + 1);
+    }
+    return g_string_free(out, FALSE);
+}
+
+static Shot *make_two_level_shot(void)
+{
+    Shot *shot = make_ball_shot();
+
+    shot_add_level(shot);
+    Stroke *ground = drawing_begin_stroke(shot_current_drawing(shot), 0, 1000);
+    stroke_add_point(ground, PAPER_WIDTH, 1000.5);
+    shot_add_drawing(shot);
+    shot_select_level(shot, 0);
+    return shot;
+}
+
+static void test_levels_round_trip(void)
+{
+    Shot *shot = make_two_level_shot();
+    char *text = shot_to_text(shot);
+    GError *error = NULL;
+    Shot *copy = shot_from_text(text, &error);
+
+    g_assert_no_error(error);
+    g_assert_nonnull(copy);
+    g_assert_cmpuint(shot_level_count(copy), ==, 2);
+    g_assert_cmpuint(copy->level, ==, 0);
+    g_assert_cmpuint(copy->current, ==, 0);
+    g_assert_false(shot_can_undo(copy));
+
+    for (guint l = 0; l < 2; l++) {
+        char *a = level_sheet(shot, l);
+        char *b = level_sheet(copy, l);
+        const Level *la = g_ptr_array_index(shot->levels, l);
+        const Level *lb = g_ptr_array_index(copy->levels, l);
+
+        g_assert_cmpstr(a, ==, b);
+        g_assert_cmpuint(la->drawings->len, ==, lb->drawings->len);
+        for (guint d = 0; d < la->drawings->len; d++) {
+            const Drawing *da = g_ptr_array_index(la->drawings, d);
+            const Drawing *db = g_ptr_array_index(lb->drawings, d);
+
+            g_assert_cmpuint(da->strokes->len, ==, db->strokes->len);
+        }
+        g_free(a);
+        g_free(b);
+    }
+    char *ground = level_sheet(copy, 1);
+    g_assert_cmpstr(ground, ==, "1 1 1 1 1 1 1 1 1 1 2 2");
+    g_free(ground);
+    shot_select_level(copy, 1);
+    g_assert_cmpuint(shot_current_drawing(copy)->strokes->len, ==, 1);
+
+    shot_select_level(copy, 0);
+    char *again = shot_to_text(copy);
+    g_assert_cmpstr(text, ==, again);
+    g_free(again);
+    g_free(text);
+    shot_free(copy);
+    shot_free(shot);
+}
+
+static void test_levels_text_format(void)
+{
+    Shot *shot = shot_new();
+
+    drawing_begin_stroke(shot_current_drawing(shot), 1, 2);
+    shot_add_level(shot);
+    shot_hold_less(shot, 0);
+    char *text = shot_to_text(shot);
+
+    g_assert_cmpstr(text, ==,
+                    "animation-studio-shot 5\n"
+                    "levels 2\n"
+                    "level 1 drawings 1\n"
+                    "drawing 1 strokes 1\n"
+                    "stroke 1 points 1\n"
+                    "1.00 2.00\n"
+                    "frames 2\n"
+                    "1\n"
+                    "1\n"
+                    "level 2 drawings 1\n"
+                    "drawing 1 strokes 0\n"
+                    "frames 1\n"
+                    "1\n");
+    g_free(text);
+    shot_free(shot);
+}
+
+static void test_a_shot_with_one_level_in_format_three_opens_as_one_level(void)
+{
+    GError *error = NULL;
+    Shot *shot = shot_from_text("animation-studio-shot 3\n"
+                                "drawings 2\n"
+                                "drawing 1 strokes 0\n"
+                                "drawing 2 strokes 1\n"
+                                "stroke 1 points 1\n"
+                                "5.00 6.00\n"
+                                "frames 3\n1\n2\n2\n",
+                                &error);
+
+    g_assert_no_error(error);
+    g_assert_cmpuint(shot_level_count(shot), ==, 1);
+    g_assert_cmpuint(shot_count(shot), ==, 2);
+    assert_sheet(shot, "1 2 2");
+    shot_free(shot);
+}
+
+static void test_levels_columns_may_differ_in_length(void)
+{
+    GError *error = NULL;
+    Shot *shot = shot_from_text("animation-studio-shot 4\n"
+                                "levels 2\n"
+                                "level 1 drawings 2\n"
+                                "drawing 1 strokes 0\n"
+                                "drawing 2 strokes 0\n"
+                                "frames 4\n1\n1\n2\n2\n"
+                                "level 2 drawings 1\n"
+                                "drawing 1 strokes 0\n"
+                                "frames 0\n",
+                                &error);
+
+    g_assert_no_error(error);
+    g_assert_cmpuint(shot_level_count(shot), ==, 2);
+    g_assert_cmpuint(shot_frame_count(shot), ==, 4);
+    char *empty = level_sheet(shot, 1);
+    g_assert_cmpstr(empty, ==, "");
+    g_free(empty);
+    shot_free(shot);
+}
+
+static void test_rejects_bad_levels(void)
+{
+    const char *two = "animation-studio-shot 4\nlevels 2\n";
+    const char *one_level = "level 1 drawings 1\ndrawing 1 strokes 0\nframes 1\n1\n";
+    char *text;
+
+    expect_invalid("animation-studio-shot 4\n", "ends too early");
+    expect_invalid("animation-studio-shot 4\ndrawings 1\n", "Line 2");
+    expect_invalid("animation-studio-shot 4\nlevels 0\n", "Line 2");
+    expect_invalid("animation-studio-shot 4\nlevels -1\n", "Line 2");
+    expect_invalid("animation-studio-shot 4\nlevels 1\nlevel 1 drawings 0\n", "Line 3");
+    expect_invalid("animation-studio-shot 4\nlevels 1\nlevel 2 drawings 1\n", "Line 3");
+    expect_invalid("animation-studio-shot 4\nlevels 1\ndrawings 1\n", "Line 3");
+    text = g_strconcat(two, one_level, NULL);
+    expect_invalid(text, "ends too early"); /* the second level is missing */
+    g_free(text);
+    text = g_strconcat(two, one_level, "level 3 drawings 1\n", NULL);
+    expect_invalid(text, "Line 7");
+    g_free(text);
+    text = g_strconcat("animation-studio-shot 4\nlevels 1\n", one_level, "extra\n", NULL);
+    expect_invalid(text, "Line 7");
+    g_free(text);
+    /* A level's frames can only name that level's drawings. */
+    expect_invalid("animation-studio-shot 4\nlevels 2\n"
+                   "level 1 drawings 2\ndrawing 1 strokes 0\ndrawing 2 strokes 0\n"
+                   "frames 1\n1\n"
+                   "level 2 drawings 1\ndrawing 1 strokes 0\nframes 1\n2\n",
+                   "Line 11");
+}
+
+static void test_the_background_is_remembered(void)
+{
+    Shot *shot = shot_new();
+
+    shot_set_background(shot, "pictures/field one.png");
+    char *text = shot_to_text(shot);
+    g_assert_true(g_str_has_prefix(text, "animation-studio-shot 5\nbackground pictures/field one.png\nlevels 1\n"));
+
+    GError *error = NULL;
+    Shot *copy = shot_from_text(text, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(copy->background, ==, "pictures/field one.png");
+    g_assert_false(shot_can_undo(copy));
+    char *again = shot_to_text(copy);
+    g_assert_cmpstr(text, ==, again);
+    g_free(again);
+    g_free(text);
+    shot_free(copy);
+
+    /* No line at all when there is none. */
+    shot_set_background(shot, NULL);
+    text = shot_to_text(shot);
+    g_assert_null(strstr(text, "background"));
+    copy = shot_from_text(text, &error);
+    g_assert_no_error(error);
+    g_assert_null(copy->background);
+    g_free(text);
+    shot_free(copy);
+    shot_free(shot);
+}
+
+static void test_a_background_after_crlf_and_older_formats(void)
+{
+    GError *error = NULL;
+    Shot *shot = shot_from_text("animation-studio-shot 5\r\nbackground a.png\r\nlevels 1\r\n"
+                                "level 1 drawings 1\r\ndrawing 1 strokes 0\r\nframes 0\r\n",
+                                &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(shot->background, ==, "a.png");
+    shot_free(shot);
+
+    shot = shot_from_text("animation-studio-shot 4\nlevels 1\nlevel 1 drawings 1\n"
+                          "drawing 1 strokes 0\nframes 0\n",
+                          &error);
+    g_assert_no_error(error);
+    g_assert_null(shot->background);
+    shot_free(shot);
+
+    /* Format 4 had no such line. */
+    expect_invalid("animation-studio-shot 4\nbackground a.png\nlevels 1\n", "Line 2");
+}
+
+static void test_rejects_a_bad_background_line(void)
+{
+    expect_invalid("animation-studio-shot 5\nbackground \nlevels 1\n", "Line 2");
+    expect_invalid("animation-studio-shot 5\nbackground\nlevels 1\n", "Line 2");
+    expect_invalid("animation-studio-shot 5\nbackground a.png\nbackground b.png\nlevels 1\n",
+                   "Line 3");
+}
+
+static void test_a_background_inside_the_files_folder_is_saved_relative(void)
+{
+    GError *error = NULL;
+    char *dir = g_dir_make_tmp("shot-test-XXXXXX", &error);
+    g_assert_no_error(error);
+    char *path = g_build_filename(dir, "ball" SHOT_FILE_EXTENSION, NULL);
+    char *inside = g_build_filename(dir, "art", "field.png", NULL);
+    Shot *shot = shot_new();
+
+    shot_set_background(shot, inside);
+    g_assert_true(shot_save(shot, path, &error));
+    g_assert_no_error(error);
+
+    char *text = NULL;
+    g_assert_true(g_file_get_contents(path, &text, NULL, &error));
+    g_assert_nonnull(strstr(text, "\nbackground art/field.png\n"));
+    g_assert_null(strstr(text, dir));
+    g_free(text);
+    g_assert_cmpstr(shot->background, ==, inside); /* the shot itself keeps the full path */
+
+    Shot *loaded = shot_load(path, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(loaded->background, ==, inside);
+    shot_free(loaded);
+
+    /* Moved along with the picture, it still finds it. */
+    char *other = g_dir_make_tmp("shot-test-XXXXXX", &error);
+    char *moved = g_build_filename(other, "ball" SHOT_FILE_EXTENSION, NULL);
+    char *moved_picture = g_build_filename(other, "art", "field.png", NULL);
+    g_assert_true(g_file_get_contents(path, &text, NULL, &error));
+    g_assert_true(g_file_set_contents(moved, text, -1, &error));
+    g_free(text);
+    loaded = shot_load(moved, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(loaded->background, ==, moved_picture);
+    shot_free(loaded);
+
+    /* A picture elsewhere is kept as an absolute path. */
+    shot_set_background(shot, "/somewhere/else/field.png");
+    g_assert_true(shot_save(shot, path, &error));
+    loaded = shot_load(path, &error);
+    g_assert_cmpstr(loaded->background, ==, "/somewhere/else/field.png");
+    shot_free(loaded);
+
+    /* So is a neighbouring folder with the same start to its name. */
+    char *sibling = g_strconcat(dir, "-art/field.png", NULL);
+    shot_set_background(shot, sibling);
+    g_assert_true(shot_save(shot, path, &error));
+    loaded = shot_load(path, &error);
+    g_assert_cmpstr(loaded->background, ==, sibling);
+    shot_free(loaded);
+
+    g_remove(path);
+    g_remove(moved);
+    g_rmdir(dir);
+    g_rmdir(other);
+    g_free(sibling);
+    g_free(moved_picture);
+    g_free(moved);
+    g_free(other);
+    g_free(inside);
+    g_free(path);
+    g_free(dir);
+    shot_free(shot);
+}
+
 static void test_crlf_and_trailing_blank_lines(void)
 {
     GError *error = NULL;
@@ -303,7 +601,7 @@ static void test_rejects_bad_frames(void)
 static void test_rejects_newer_version(void)
 {
     GError *error = NULL;
-    Shot *shot = shot_from_text("animation-studio-shot 4\ndrawings 1\n", &error);
+    Shot *shot = shot_from_text("animation-studio-shot 6\ndrawings 1\n", &error);
 
     g_assert_null(shot);
     g_assert_error(error, SHOT_FILE_ERROR, SHOT_FILE_ERROR_NEWER_VERSION);
@@ -382,6 +680,15 @@ int main(int argc, char **argv)
     g_test_add_func("/shot-file/empty-sheet", test_a_sheet_with_no_frames_round_trips);
     g_test_add_func("/shot-file/frames", test_frames_round_trip);
     g_test_add_func("/shot-file/bad-frames", test_rejects_bad_frames);
+    g_test_add_func("/shot-file/levels", test_levels_round_trip);
+    g_test_add_func("/shot-file/levels-format", test_levels_text_format);
+    g_test_add_func("/shot-file/levels-from-format-three", test_a_shot_with_one_level_in_format_three_opens_as_one_level);
+    g_test_add_func("/shot-file/levels-column-lengths", test_levels_columns_may_differ_in_length);
+    g_test_add_func("/shot-file/bad-levels", test_rejects_bad_levels);
+    g_test_add_func("/shot-file/background", test_the_background_is_remembered);
+    g_test_add_func("/shot-file/background-formats", test_a_background_after_crlf_and_older_formats);
+    g_test_add_func("/shot-file/bad-background", test_rejects_a_bad_background_line);
+    g_test_add_func("/shot-file/background-relative", test_a_background_inside_the_files_folder_is_saved_relative);
     g_test_add_func("/shot-file/crlf", test_crlf_and_trailing_blank_lines);
     g_test_add_func("/shot-file/bad-files", test_rejects_bad_files);
     g_test_add_func("/shot-file/newer-version", test_rejects_newer_version);

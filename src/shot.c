@@ -1,5 +1,7 @@
 #include "shot.h"
 
+#include <string.h>
+
 typedef enum {
     EDIT_ADD_STROKE,
     EDIT_ADD_DRAWING,
@@ -7,15 +9,27 @@ typedef enum {
     EDIT_SET_FRAME,
     EDIT_INSERT_FRAME,
     EDIT_REMOVE_FRAME,
+    EDIT_ADD_LEVEL,
+    EDIT_DELETE_LEVEL,
+    EDIT_SET_BACKGROUND,
 } EditKind;
+
+/* Edits to the shot as a whole rather than to the selected level. */
+static gboolean edit_is_shot_wide(EditKind kind)
+{
+    return kind == EDIT_ADD_LEVEL || kind == EDIT_DELETE_LEVEL || kind == EDIT_SET_BACKGROUND;
+}
 
 typedef struct {
     EditKind kind;
+    /* The level the edit is to; for adding or deleting a level, the index of
+     * the level added or deleted. */
+    guint level;
     guint drawing; /* index of the drawing added or deleted, or given the stroke */
     guint64 id;
-    /* The stroke or drawing that is out of the shot while it is in this state:
-     * what undo took away for an add, what the delete took away for a delete.
-     * Owned, and freed if the edit is dropped from history. */
+    /* The stroke, drawing or level that is out of the shot while it is in this
+     * state: what undo took away for an add, what the delete took away for a
+     * delete. Owned, and freed if the edit is dropped from history. */
     gpointer removed;
     /* For adding or deleting a drawing: the frames it is on, in order, as a
      * GArray of guint. Owned. */
@@ -51,6 +65,27 @@ static void drawing_free(gpointer data)
     g_free(drawing);
 }
 
+static Level *level_new(guint frames)
+{
+    Level *level = g_new0(Level, 1);
+    Drawing *first = drawing_new();
+
+    level->drawings = g_ptr_array_new_with_free_func(drawing_free);
+    g_ptr_array_add(level->drawings, first);
+    level->frames = g_ptr_array_new();
+    for (guint i = 0; i < frames; i++)
+        g_ptr_array_add(level->frames, first);
+    return level;
+}
+
+static void level_free(gpointer data)
+{
+    Level *level = data;
+    g_ptr_array_free(level->frames, TRUE);
+    g_ptr_array_free(level->drawings, TRUE);
+    g_free(level);
+}
+
 static void edit_clear(gpointer data)
 {
     Edit *edit = data;
@@ -62,22 +97,47 @@ static void edit_clear(gpointer data)
         return;
     if (edit->kind == EDIT_ADD_STROKE)
         stroke_free(edit->removed);
+    else if (edit->kind == EDIT_ADD_LEVEL || edit->kind == EDIT_DELETE_LEVEL)
+        level_free(edit->removed);
+    else if (edit->kind == EDIT_SET_BACKGROUND)
+        g_free(edit->removed);
     else
         drawing_free(edit->removed);
     edit->removed = NULL;
 }
 
+/* Points the shot's view of the selected level at the level at index. */
+static void view_level(Shot *shot, guint index)
+{
+    Level *level = g_ptr_array_index(shot->levels, index);
+
+    shot->level = index;
+    shot->drawings = level->drawings;
+    shot->frames = level->frames;
+    shot->current = level->current;
+}
+
+/* Keeps the current drawing with the selected level while it is out of view. */
+static void save_view(Shot *shot)
+{
+    ((Level *)g_ptr_array_index(shot->levels, shot->level))->current = shot->current;
+}
+
+static void select_level(Shot *shot, guint index)
+{
+    if (index == shot->level)
+        return;
+    save_view(shot);
+    view_level(shot, index);
+}
+
 Shot *shot_new(void)
 {
     Shot *shot = g_new0(Shot, 1);
-    Drawing *first = drawing_new();
 
-    shot->drawings = g_ptr_array_new_with_free_func(drawing_free);
-    g_ptr_array_add(shot->drawings, first);
-    shot->frames = g_ptr_array_new();
-    for (int i = 0; i < DEFAULT_HOLD; i++)
-        g_ptr_array_add(shot->frames, first);
-    shot->current = 0;
+    shot->levels = g_ptr_array_new_with_free_func(level_free);
+    g_ptr_array_add(shot->levels, level_new(DEFAULT_HOLD));
+    view_level(shot, 0);
     shot->frame = 0;
     shot->mark_first = -1;
     shot->mark_last = -1;
@@ -94,8 +154,8 @@ void shot_free(Shot *shot)
         return;
     g_array_free(shot->redo_stack, TRUE);
     g_array_free(shot->undo_stack, TRUE);
-    g_ptr_array_free(shot->frames, TRUE);
-    g_ptr_array_free(shot->drawings, TRUE);
+    g_ptr_array_free(shot->levels, TRUE);
+    g_free(shot->background);
     g_free(shot);
 }
 
@@ -107,6 +167,29 @@ guint shot_count(const Shot *shot)
 Drawing *shot_current_drawing(const Shot *shot)
 {
     return g_ptr_array_index(shot->drawings, shot->current);
+}
+
+guint shot_level_count(const Shot *shot)
+{
+    return shot->levels->len;
+}
+
+guint shot_frame_count(const Shot *shot)
+{
+    guint count = 0;
+
+    for (guint i = 0; i < shot->levels->len; i++)
+        count = MAX(count, ((const Level *)g_ptr_array_index(shot->levels, i))->frames->len);
+    return count;
+}
+
+Drawing *shot_level_drawing_at(const Shot *shot, guint level, guint frame)
+{
+    if (level >= shot->levels->len)
+        return NULL;
+    const Level *l = g_ptr_array_index(shot->levels, level);
+
+    return frame < l->frames->len ? g_ptr_array_index(l->frames, frame) : NULL;
 }
 
 static Drawing *frame_drawing(const Shot *shot, guint frame);
@@ -162,7 +245,7 @@ static guint drawing_index(const Shot *shot, const Drawing *drawing)
 /* Keeps marks on the frames they were put on as frames come and go. */
 static void normalize_marks(Shot *shot)
 {
-    int count = (int)shot->frames->len;
+    int count = (int)shot_frame_count(shot);
 
     if (shot->mark_first >= count)
         shot->mark_first = -1;
@@ -172,24 +255,30 @@ static void normalize_marks(Shot *shot)
         shot->mark_first = shot->mark_last = -1;
 }
 
+/* Marks follow the frames of the selected level's column that edits move; a mark
+ * on a row past the column's end isn't on one of them and stays put. */
 static void frames_insert(Shot *shot, guint at, Drawing *drawing)
 {
+    int old_len = (int)shot->frames->len;
+
     g_ptr_array_insert(shot->frames, (gint)at, drawing);
-    if (shot->mark_first >= (int)at)
+    if (shot->mark_first >= (int)at && shot->mark_first < old_len)
         shot->mark_first++;
-    if (shot->mark_last >= (int)at)
+    if (shot->mark_last >= (int)at && shot->mark_last < old_len)
         shot->mark_last++;
     normalize_marks(shot);
 }
 
 static void frames_remove(Shot *shot, guint at)
 {
+    int old_len = (int)shot->frames->len;
+
     g_ptr_array_remove_index(shot->frames, at);
     if (shot->mark_first == (int)at && shot->mark_last == (int)at)
         shot->mark_first = shot->mark_last = -1; /* the only marked frame is gone */
-    if (shot->mark_first > (int)at)
+    if (shot->mark_first > (int)at && shot->mark_first < old_len)
         shot->mark_first--;
-    if (shot->mark_last >= (int)at)
+    if (shot->mark_last >= (int)at && shot->mark_last < old_len)
         shot->mark_last--;
     normalize_marks(shot);
 }
@@ -199,18 +288,41 @@ static Drawing *frame_drawing(const Shot *shot, guint frame)
     return g_ptr_array_index(shot->frames, frame);
 }
 
-guint shot_run_start(const Shot *shot, guint frame)
+guint shot_level_run_start(const Shot *shot, guint level, guint frame)
 {
-    while (frame > 0 && frame_drawing(shot, frame - 1) == frame_drawing(shot, frame))
+    if (level >= shot->levels->len)
+        return frame;
+    const Level *l = g_ptr_array_index(shot->levels, level);
+
+    if (frame >= l->frames->len)
+        return frame;
+    while (frame > 0 && g_ptr_array_index(l->frames, frame - 1) == g_ptr_array_index(l->frames, frame))
         frame--;
     return frame;
 }
 
-guint shot_run_end(const Shot *shot, guint frame)
+guint shot_level_run_end(const Shot *shot, guint level, guint frame)
 {
-    while (frame + 1 < shot->frames->len && frame_drawing(shot, frame + 1) == frame_drawing(shot, frame))
+    if (level >= shot->levels->len)
+        return frame + 1;
+    const Level *l = g_ptr_array_index(shot->levels, level);
+
+    if (frame >= l->frames->len)
+        return frame + 1;
+    while (frame + 1 < l->frames->len &&
+           g_ptr_array_index(l->frames, frame + 1) == g_ptr_array_index(l->frames, frame))
         frame++;
     return frame + 1;
+}
+
+guint shot_run_start(const Shot *shot, guint frame)
+{
+    return shot_level_run_start(shot, shot->level, frame);
+}
+
+guint shot_run_end(const Shot *shot, guint frame)
+{
+    return shot_level_run_end(shot, shot->level, frame);
 }
 
 /* Keeps the sheet on a frame showing the current drawing: stays where it is if
@@ -230,15 +342,15 @@ static void follow_current(Shot *shot)
             return;
         }
     }
-    shot->frame = MIN(shot->frame, shot->frames->len);
+    shot->frame = MIN(shot->frame, shot_frame_count(shot));
 }
 
 /* Puts the sheet on frame, or on the blank row if frame is past the end, and
- * makes the drawing there current. */
+ * makes the drawing there current, if the selected level has one there. */
 static void land_on_frame(Shot *shot, guint frame)
 {
     shot->by_sheet = TRUE;
-    shot->frame = MIN(frame, shot->frames->len);
+    shot->frame = MIN(frame, shot_frame_count(shot));
     if (shot->frame < shot->frames->len)
         shot->current = drawing_index(shot, frame_drawing(shot, shot->frame));
 }
@@ -249,15 +361,25 @@ gboolean shot_select_frame(Shot *shot, guint frame)
     guint before_current = shot->current;
     gboolean was_by_sheet = shot->by_sheet;
 
-    if (frame > shot->frames->len)
+    if (frame > shot_frame_count(shot))
         return FALSE;
     land_on_frame(shot, frame);
     return shot->frame != before_frame || shot->current != before_current || !was_by_sheet;
 }
 
+gboolean shot_select_level(Shot *shot, guint level)
+{
+    if (level >= shot->levels->len || level == shot->level)
+        return FALSE;
+    select_level(shot, level);
+    if (shot->frame < shot->frames->len)
+        shot->current = drawing_index(shot, frame_drawing(shot, shot->frame));
+    return TRUE;
+}
+
 gboolean shot_mark_first(Shot *shot, guint frame)
 {
-    if (frame >= shot->frames->len)
+    if (frame >= shot_frame_count(shot))
         return FALSE;
     shot->mark_first = (int)frame;
     if (shot->mark_last >= 0 && shot->mark_last < shot->mark_first)
@@ -267,7 +389,7 @@ gboolean shot_mark_first(Shot *shot, guint frame)
 
 gboolean shot_mark_last(Shot *shot, guint frame)
 {
-    if (frame >= shot->frames->len)
+    if (frame >= shot_frame_count(shot))
         return FALSE;
     shot->mark_last = (int)frame;
     if (shot->mark_first > shot->mark_last)
@@ -285,22 +407,28 @@ gboolean shot_clear_marks(Shot *shot)
 
 gboolean shot_play_range(const Shot *shot, guint *first, guint *last)
 {
-    if (shot->frames->len == 0)
+    guint count = shot_frame_count(shot);
+
+    if (count == 0)
         return FALSE;
     *first = shot->mark_first >= 0 ? (guint)shot->mark_first : 0;
-    *last = shot->mark_last >= 0 ? (guint)shot->mark_last : shot->frames->len - 1;
+    *last = shot->mark_last >= 0 ? (guint)shot->mark_last : count - 1;
     return TRUE;
 }
 
 void shot_reset_view(Shot *shot)
 {
-    shot->current = 0;
+    for (guint i = 0; i < shot->levels->len; i++)
+        ((Level *)g_ptr_array_index(shot->levels, i))->current = 0;
+    view_level(shot, 0);
     shot->frame = 0;
     follow_current(shot);
 }
 
 static void record_edit(Shot *shot, Edit edit)
 {
+    if (!edit_is_shot_wide(edit.kind))
+        edit.level = shot->level;
     edit.id = ++shot->last_edit_id;
     g_array_set_size(shot->redo_stack, 0);
     g_array_append_val(shot->undo_stack, edit);
@@ -378,13 +506,93 @@ gboolean shot_delete_drawing(Shot *shot)
     return TRUE;
 }
 
+/* The selected level's current drawing is the one shot on the sheet's row, if
+ * its column reaches that far. */
+static void follow_row(Shot *shot)
+{
+    if (shot->frame < shot->frames->len)
+        shot->current = drawing_index(shot, frame_drawing(shot, shot->frame));
+}
+
+/* Takes the level at index out of the shot and selects the one at `after` once
+ * it has gone (or the last, if there is none there). */
+static Level *take_level(Shot *shot, guint index, guint after)
+{
+    save_view(shot);
+    Level *level = g_ptr_array_steal_index(shot->levels, index);
+
+    view_level(shot, MIN(after, shot->levels->len - 1));
+    shot->frame = MIN(shot->frame, shot_frame_count(shot));
+    normalize_marks(shot);
+    follow_row(shot);
+    return level;
+}
+
+/* Puts level in at index and selects it. */
+static void put_level(Shot *shot, guint index, Level *level)
+{
+    save_view(shot);
+    g_ptr_array_insert(shot->levels, (gint)index, level);
+    view_level(shot, index);
+    follow_row(shot);
+}
+
+Level *shot_add_level(Shot *shot)
+{
+    guint frames = shot_frame_count(shot);
+    Level *level = level_new(frames > 0 ? frames : DEFAULT_HOLD);
+    guint index = shot->level + 1;
+
+    put_level(shot, index, level);
+    record_edit(shot, (Edit){ .kind = EDIT_ADD_LEVEL, .level = index });
+    return level;
+}
+
+gboolean shot_set_background(Shot *shot, const char *path)
+{
+    if (path != NULL && (path[0] == '\0' || strpbrk(path, "\r\n") != NULL))
+        return FALSE;
+    if (g_strcmp0(path, shot->background) == 0)
+        return FALSE;
+    char *old = shot->background;
+
+    shot->background = g_strdup(path);
+    record_edit(shot, (Edit){ .kind = EDIT_SET_BACKGROUND, .removed = old });
+    return TRUE;
+}
+
+gboolean shot_can_delete_level(const Shot *shot)
+{
+    return shot->levels->len > 1;
+}
+
+gboolean shot_delete_level(Shot *shot)
+{
+    if (!shot_can_delete_level(shot))
+        return FALSE;
+    guint index = shot->level;
+    Level *level = take_level(shot, index, index);
+
+    record_edit(shot, (Edit){ .kind = EDIT_DELETE_LEVEL, .level = index, .removed = level });
+    return TRUE;
+}
+
 static gboolean set_frame_drawing(Shot *shot, guint frame, guint index, gboolean chain)
 {
-    if (index >= shot_count(shot) || frame > shot->frames->len)
+    if (index >= shot_count(shot) || frame > shot_frame_count(shot))
         return FALSE;
     Drawing *drawing = g_ptr_array_index(shot->drawings, index);
 
-    if (frame == shot->frames->len) {
+    if (frame >= shot->frames->len) {
+        guint end = shot->frames->len;
+        Drawing *hold = end > 0 ? frame_drawing(shot, end - 1) : drawing;
+
+        for (guint at = end; at < frame; at++) {
+            frames_insert(shot, at, hold);
+            record_edit(shot, (Edit){ .kind = EDIT_INSERT_FRAME, .frame = at,
+                                      .frame_drawing = hold, .chain = chain });
+            chain = TRUE;
+        }
         frames_insert(shot, frame, drawing);
         record_edit(shot, (Edit){ .kind = EDIT_INSERT_FRAME, .frame = frame,
                                   .frame_drawing = drawing, .chain = chain });
@@ -522,6 +730,16 @@ static void remove_frame(Shot *shot, const Edit *edit)
     land_on_frame(shot, edit->frame);
 }
 
+/* The edit holds the path the shot doesn't have right now; undo and redo each
+ * swap it with the shot's. */
+static void swap_background(Shot *shot, Edit *edit)
+{
+    char *shown = shot->background;
+
+    shot->background = edit->removed;
+    edit->removed = shown;
+}
+
 /* Edits are undone newest first, so everything is as it was just after the
  * edit: an added stroke is the last one on its drawing, an added or deleted
  * drawing's index is where it was added or deleted, and frames are where the
@@ -530,6 +748,8 @@ static gboolean undo_one(Shot *shot)
 {
     Edit edit = pop_edit(shot->undo_stack);
 
+    if (!edit_is_shot_wide(edit.kind))
+        select_level(shot, edit.level);
     switch (edit.kind) {
     case EDIT_ADD_STROKE: {
         Drawing *drawing = g_ptr_array_index(shot->drawings, edit.drawing);
@@ -560,6 +780,16 @@ static gboolean undo_one(Shot *shot)
     case EDIT_REMOVE_FRAME:
         insert_frame(shot, &edit);
         break;
+    case EDIT_SET_BACKGROUND:
+        swap_background(shot, &edit);
+        break;
+    case EDIT_ADD_LEVEL:
+        edit.removed = take_level(shot, edit.level, edit.level - 1);
+        break;
+    case EDIT_DELETE_LEVEL:
+        put_level(shot, edit.level, edit.removed);
+        edit.removed = NULL;
+        break;
     }
     g_array_append_val(shot->redo_stack, edit);
     return edit.chain;
@@ -578,6 +808,8 @@ static void redo_one(Shot *shot)
 {
     Edit edit = pop_edit(shot->redo_stack);
 
+    if (!edit_is_shot_wide(edit.kind))
+        select_level(shot, edit.level);
     switch (edit.kind) {
     case EDIT_ADD_STROKE: {
         Drawing *drawing = g_ptr_array_index(shot->drawings, edit.drawing);
@@ -608,6 +840,16 @@ static void redo_one(Shot *shot)
         break;
     case EDIT_REMOVE_FRAME:
         remove_frame(shot, &edit);
+        break;
+    case EDIT_SET_BACKGROUND:
+        swap_background(shot, &edit);
+        break;
+    case EDIT_ADD_LEVEL:
+        put_level(shot, edit.level, edit.removed);
+        edit.removed = NULL;
+        break;
+    case EDIT_DELETE_LEVEL:
+        edit.removed = take_level(shot, edit.level, edit.level);
         break;
     }
     g_array_append_val(shot->undo_stack, edit);

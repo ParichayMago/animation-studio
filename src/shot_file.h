@@ -5,8 +5,10 @@
 
 /* A shot is saved as one plain-text file:
  *
- *   animation-studio-shot 3
- *   drawings 2
+ *   animation-studio-shot 5
+ *   background pictures/field.png
+ *   levels 2
+ *   level 1 drawings 2
  *   drawing 1 strokes 1
  *   stroke 1 points 3
  *   120.50 300.00
@@ -18,15 +20,30 @@
  *   2
  *   2
  *   1
+ *   level 2 drawings 1
+ *   drawing 1 strokes 0
+ *   frames 5
+ *   1
+ *   ...
  *
- * After the drawings come the frames of the exposure sheet in order, one line
- * for each with the number of the drawing shot on it. A drawing can be on any
- * number of frames, or none.
+ * The background line is there only when the shot has a background picture, and
+ * gives the path of its PNG file to the end of the line. A path that isn't
+ * absolute is relative to the folder the shot file is in. shot_save writes a
+ * background inside that folder that way, so the folder can be moved or shared,
+ * and shot_load makes it absolute again; shot_to_text and shot_from_text keep the
+ * path just as it is.
  *
- * Format 2 had no frames lines, but a "hold <number>" line after each drawing's
- * header: the drawing was shot for that many frames, one drawing after another.
- * Format 1 had neither; every drawing was held for DEFAULT_HOLD frames. Both
- * are still read.
+ * Each level, lowest first, has its drawings and then the frames of its column
+ * of the exposure sheet in order, one line for each with the number of the
+ * drawing of that level shot on it. A drawing can be on any number of frames,
+ * or none, and one level's column can be shorter than another's.
+ *
+ * Format 4 had no background line. Format 3 had a single level, with no "levels"
+ * or "level" lines: just "drawings <number>" and what follows it. Format 2 had no
+ * frames lines, but a "hold <number>" line after each drawing's header: the
+ * drawing was shot for that many frames, one drawing after another. Format 1 had
+ * neither; every drawing was held for DEFAULT_HOLD frames. All are still read;
+ * formats before 4 as one level.
  *
  * Numbers always use '.' as the decimal point, whatever the locale. */
 

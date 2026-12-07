@@ -17,6 +17,7 @@ typedef struct {
     GtkWidget *strip;          /* numbered thumbnails of every drawing */
     GtkWidget *strip_scroller; /* scrolls the strip */
     GtkWidget *xsheet;          /* exposure sheet: which drawing is shot on each frame */
+    GtkWidget *xsheet_header;   /* names the sheet's columns, one for each level */
     GtkWidget *xsheet_scroller; /* scrolls the exposure sheet */
 
     /* The current drawing as it looks on screen, so a stroke in progress only
@@ -28,6 +29,13 @@ typedef struct {
     gboolean cache_valid;
 
     Stroke *stroke; /* stroke being drawn, or NULL */
+
+    /* The picture under the levels, read from the shot's background path. The
+     * path it was read from is kept to tell when the shot's has changed; if the
+     * file can't be read there is no picture but the path stays in the shot. */
+    cairo_surface_t *background;
+    char *background_path;
+    gboolean background_missing;
 
     gboolean light_box; /* show the drawings before and after through the paper */
 
@@ -70,8 +78,10 @@ static void update_frame_actions(App *app)
 
     set_action_enabled(app, "delete-frame", on_frame);
     set_action_enabled(app, "insert-frame", on_frame);
-    set_action_enabled(app, "mark-first", on_frame);
-    set_action_enabled(app, "mark-last", on_frame);
+    gboolean on_row = app->shot->frame < shot_frame_count(app->shot);
+
+    set_action_enabled(app, "mark-first", on_row);
+    set_action_enabled(app, "mark-last", on_row);
     set_action_enabled(app, "clear-marks",
                        app->shot->mark_first >= 0 || app->shot->mark_last >= 0);
 }
@@ -81,6 +91,9 @@ static void update_title(App *app)
     set_action_enabled(app, "undo", shot_can_undo(app->shot));
     set_action_enabled(app, "redo", shot_can_redo(app->shot));
     set_action_enabled(app, "delete-drawing", shot_can_delete_drawing(app->shot));
+    set_action_enabled(app, "delete-level", shot_can_delete_level(app->shot));
+    set_action_enabled(app, "remove-background", app->shot->background != NULL);
+    set_action_enabled(app, "reload-background", app->shot->background != NULL);
     update_frame_actions(app);
 
     char *name = app->path ? g_filename_display_basename(app->path) : g_strdup("Untitled");
@@ -99,11 +112,17 @@ static void update_title(App *app)
     if ((app->shot->mark_first >= 0 || app->shot->mark_last >= 0) &&
         shot_play_range(app->shot, &first, &last))
         range = g_strdup_printf(" \u00b7 frames %u\u2013%u marked", first + 1, last + 1);
-    char *subtitle = g_strdup_printf("Drawing %u of %u \u00b7 %u %s%s%s%s", app->shot->current + 1,
-                                     shot_count(app->shot), frames,
+    char *level = shot_level_count(app->shot) > 1
+                      ? g_strdup_printf("Level %u of %u \u00b7 ", app->shot->level + 1,
+                                        shot_level_count(app->shot))
+                      : g_strdup("");
+    char *subtitle = g_strdup_printf("%sDrawing %u of %u \u00b7 %u %s%s%s%s%s", level,
+                                     app->shot->current + 1, shot_count(app->shot), frames,
                                      frames == 1 ? "frame" : "frames", range ? range : "",
                                      app->playing ? " \u00b7 playing" : "",
-                                     app->light_box ? "" : " \u00b7 light box off");
+                                     app->light_box ? "" : " \u00b7 light box off",
+                                     app->background_missing ? " \u00b7 background not found" : "");
+    g_free(level);
     g_free(range);
     gtk_header_bar_set_subtitle(GTK_HEADER_BAR(app->header), subtitle);
     g_free(subtitle);
@@ -137,7 +156,7 @@ static void scroll_xsheet_to_cursor(App *app)
 {
     GtkAdjustment *adj =
         gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(app->xsheet_scroller));
-    XSheetRect row = xsheet_row_rect(app->shot->frame);
+    XSheetRect row = xsheet_row_rect(shot_level_count(app->shot), app->shot->frame);
 
     gtk_adjustment_clamp_page(adj, row.y, row.y + row.height);
 }
@@ -151,22 +170,51 @@ static void on_xsheet_adjustment_changed(GtkAdjustment *adj, gpointer user_data)
 static void update_xsheet(App *app)
 {
     update_frame_actions(app);
-    gtk_widget_set_size_request(app->xsheet, XSHEET_WIDTH,
-                                xsheet_height(xsheet_frame_count(app->shot)));
+    int width = xsheet_width(shot_level_count(app->shot));
+
+    gtk_widget_set_size_request(app->xsheet, width, xsheet_height(xsheet_frame_count(app->shot)));
+    gtk_widget_set_size_request(app->xsheet_header, width, XSHEET_HEADER_HEIGHT);
     gtk_widget_queue_draw(app->xsheet);
+    gtk_widget_queue_draw(app->xsheet_header);
     scroll_xsheet_to_cursor(app);
 }
 
-/* An edit to the frames that left the same drawing current. */
+/* An edit to the frames that left the same drawing current. The sheet may have
+ * moved to a frame where the other levels show something else. */
 static void refresh_after_frame_edit(App *app)
 {
     app->entry_len = 0;
+    app->cache_valid = FALSE;
     update_title(app);
     update_xsheet(app);
+    gtk_widget_queue_draw(app->canvas);
+}
+
+/* Reads the shot's background picture if it isn't the one already read; with
+ * force, reads it again even then, as after painting over the file. */
+static void refresh_background(App *app, gboolean force)
+{
+    const char *path = app->shot->background;
+
+    if (!force && g_strcmp0(path, app->background_path) == 0)
+        return;
+    g_clear_pointer(&app->background, cairo_surface_destroy);
+    g_free(app->background_path);
+    app->background_path = g_strdup(path);
+    app->background_missing = FALSE;
+    app->cache_valid = FALSE;
+    if (path == NULL)
+        return;
+    app->background = cairo_image_surface_create_from_png(path);
+    if (cairo_surface_status(app->background) != CAIRO_STATUS_SUCCESS) {
+        g_clear_pointer(&app->background, cairo_surface_destroy);
+        app->background_missing = TRUE;
+    }
 }
 
 static void show_current_drawing(App *app)
 {
+    refresh_background(app, FALSE);
     app->stroke = NULL;
     app->entry_len = 0;
     app->cache_valid = FALSE;
@@ -195,7 +243,7 @@ static void show_playback_frame(App *app, guint frame)
     guint before = app->shot->current;
 
     shot_select_frame(app->shot, frame);
-    if (app->shot->current != before) {
+    if (app->shot->current != before || shot_level_count(app->shot) > 1) {
         app->cache_valid = FALSE;
         update_title(app);
         update_strip(app);
@@ -275,9 +323,7 @@ static void ensure_cache(App *app)
 
     PaperRect rect = canvas_paper_rect(app);
     cairo_t *cr = cairo_create(app->sheet_cache);
-    render_sheet(cr, &rect, shot_current_drawing(app->shot),
-                 app->light_box && !app->playing ? shot_previous_drawing(app->shot) : NULL,
-                 app->light_box && !app->playing ? shot_next_drawing(app->shot) : NULL);
+    render_shot(cr, &rect, app->shot, app->light_box && !app->playing, app->background);
     cairo_destroy(cr);
     app->cache_valid = TRUE;
 }
@@ -497,12 +543,7 @@ static void draw_xsheet_button(GtkWidget *widget, cairo_t *cr, XSheetRect rect,
 
 typedef struct {
     guint frame;
-    gboolean blank;     /* the row after the last frame */
-    guint drawing;      /* index of the drawing shot on the frame */
-    gboolean run_first; /* first frame of a run of the same drawing */
-    gboolean run_last;
-    guint run_length;   /* only set on the first frame of a run */
-    gboolean current;   /* the drawing is the one being drawn on */
+    gboolean blank;     /* the row after the longest column */
     gboolean cursor;    /* the sheet is on this frame */
     gboolean playhead;  /* playback is showing this frame */
     const char *entry;  /* the drawing number being typed here, or NULL */
@@ -512,21 +553,90 @@ typedef struct {
     gboolean last_mark;
 } XSheetRow;
 
-static void draw_xsheet_row(GtkWidget *widget, cairo_t *cr, const XSheetRow *r)
+static void set_cell_color(cairo_t *cr, gboolean playhead, gboolean present, gboolean current)
 {
-    XSheetRect row = xsheet_row_rect(r->frame);
-    double middle = XSHEET_FRAME_WIDTH + XSHEET_DRAWING_WIDTH / 2.0;
-    char *text;
-
-    if (r->playhead)
+    if (playhead)
         cairo_set_source_rgb(cr, 1.0, 0.72, 0.25);
-    else if (r->current && !r->blank)
+    else if (current)
         cairo_set_source_rgb(cr, 1.0, 0.89, 0.64);
-    else if (r->blank)
+    else if (!present)
         cairo_set_source_rgb(cr, 0.90, 0.90, 0.88);
     else
         cairo_set_source_rgb(cr, 0.97, 0.97, 0.95);
-    cairo_rectangle(cr, row.x, row.y, row.width, row.height);
+}
+
+/* One level's cell on a row: the drawing shot there, with its run's line and
+ * buttons, or nothing once the column has ended. */
+static void draw_xsheet_cell(GtkWidget *widget, cairo_t *cr, const Shot *shot, guint level,
+                             const XSheetRow *r)
+{
+    XSheetRect row = xsheet_row_rect(shot_level_count(shot), r->frame);
+    double x = xsheet_column_x(level);
+    double middle = x + XSHEET_DRAWING_WIDTH / 2.0;
+    const Drawing *drawing = shot_level_drawing_at(shot, level, r->frame);
+    gboolean selected = level == shot->level;
+    char *text;
+
+    set_cell_color(cr, r->playhead, drawing != NULL, selected && drawing != NULL &&
+                                                          drawing == shot_current_drawing(shot));
+    cairo_rectangle(cr, x, row.y, XSHEET_COLUMN_WIDTH, row.height);
+    cairo_fill(cr);
+
+    if (drawing != NULL) {
+        guint start = shot_level_run_start(shot, level, r->frame);
+        guint end = shot_level_run_end(shot, level, r->frame);
+        gboolean run_first = start == r->frame;
+        gboolean run_last = end == r->frame + 1;
+
+        cairo_set_source_rgb(cr, 0.12, 0.12, 0.14);
+        if (run_first) {
+            text = g_strdup_printf("<b>%d</b>",
+                                   xsheet_level_drawing_at_frame(shot, level, r->frame) + 1);
+            draw_text_in(widget, cr, text, x, row.y, XSHEET_DRAWING_WIDTH, row.height, FALSE);
+            g_free(text);
+            draw_xsheet_button(widget, cr, xsheet_button_rect(level, r->frame, XSHEET_PART_SHORTER),
+                               "\u2212", end - start > 1);
+            draw_xsheet_button(widget, cr, xsheet_button_rect(level, r->frame, XSHEET_PART_LONGER),
+                               "+", TRUE);
+        }
+        if (!run_first || !run_last) {
+            /* The line that holds the drawing down its run, clear of its number. */
+            double top = run_first ? row.y + row.height - 7 : row.y;
+            double bottom = run_last ? row.y + row.height - 5 : row.y + row.height;
+            cairo_set_source_rgb(cr, 0.12, 0.12, 0.14);
+            cairo_set_line_width(cr, 1.5);
+            cairo_move_to(cr, middle, top);
+            cairo_line_to(cr, middle, bottom);
+            cairo_stroke(cr);
+        }
+        /* The column's rules only show where a new run starts. */
+        if (run_last) {
+            cairo_set_line_width(cr, 1);
+            cairo_set_source_rgb(cr, 0.80, 0.80, 0.82);
+            cairo_move_to(cr, x, row.y + row.height - 0.5);
+            cairo_line_to(cr, x + XSHEET_COLUMN_WIDTH, row.y + row.height - 0.5);
+            cairo_stroke(cr);
+        }
+    } else {
+        cairo_set_line_width(cr, 1);
+        cairo_set_source_rgb(cr, 0.80, 0.80, 0.82);
+        cairo_move_to(cr, x, row.y + row.height - 0.5);
+        cairo_line_to(cr, x + XSHEET_COLUMN_WIDTH, row.y + row.height - 0.5);
+        cairo_stroke(cr);
+    }
+}
+
+static void draw_xsheet_row(GtkWidget *widget, cairo_t *cr, const Shot *shot,
+                            const XSheetRow *r)
+{
+    guint levels = shot_level_count(shot);
+    XSheetRect row = xsheet_row_rect(levels, r->frame);
+    const Drawing *selected_drawing = shot_level_drawing_at(shot, shot->level, r->frame);
+    char *text;
+
+    set_cell_color(cr, r->playhead, !r->blank && selected_drawing != NULL,
+                   selected_drawing != NULL && selected_drawing == shot_current_drawing(shot));
+    cairo_rectangle(cr, row.x, row.y, XSHEET_FRAME_WIDTH, row.height);
     cairo_fill(cr);
 
     text = g_strdup_printf("%u", r->frame + 1);
@@ -534,48 +644,28 @@ static void draw_xsheet_row(GtkWidget *widget, cairo_t *cr, const XSheetRow *r)
     draw_text_in(widget, cr, text, row.x, row.y, XSHEET_FRAME_WIDTH - 8, row.height, TRUE);
     g_free(text);
 
-    cairo_set_source_rgb(cr, 0.12, 0.12, 0.14);
-    if (!r->blank && r->run_first) {
-        text = g_strdup_printf("<b>%u</b>", r->drawing + 1);
-        draw_text_in(widget, cr, text, XSHEET_FRAME_WIDTH, row.y, XSHEET_DRAWING_WIDTH,
-                     row.height, FALSE);
-        g_free(text);
-        draw_xsheet_button(widget, cr, xsheet_button_rect(r->frame, XSHEET_PART_SHORTER),
-                           "\u2212", r->run_length > 1);
-        draw_xsheet_button(widget, cr, xsheet_button_rect(r->frame, XSHEET_PART_LONGER), "+",
-                           TRUE);
-    }
-    if (!r->blank && (!r->run_first || !r->run_last)) {
-        /* The line that holds the drawing down its run, clear of its number. */
-        double top = r->run_first ? row.y + row.height - 7 : row.y;
-        double bottom = r->run_last ? row.y + row.height - 5 : row.y + row.height;
-        cairo_set_source_rgb(cr, 0.12, 0.12, 0.14);
-        cairo_set_line_width(cr, 1.5);
-        cairo_move_to(cr, middle, top);
-        cairo_line_to(cr, middle, bottom);
-        cairo_stroke(cr);
-    }
+    for (guint level = 0; level < levels; level++)
+        draw_xsheet_cell(widget, cr, shot, level, r);
 
-    /* Rules between frames, heavier at each second; the drawing column's rules
-     * only show where a new run starts. */
+    /* Rules between frames, heavier at each second. */
     cairo_set_line_width(cr, 1);
     cairo_set_source_rgb(cr, 0.80, 0.80, 0.82);
     cairo_move_to(cr, 0, row.y + row.height - 0.5);
     cairo_line_to(cr, XSHEET_FRAME_WIDTH, row.y + row.height - 0.5);
-    if (r->blank || r->run_last) {
-        cairo_move_to(cr, XSHEET_FRAME_WIDTH, row.y + row.height - 0.5);
-        cairo_line_to(cr, XSHEET_WIDTH, row.y + row.height - 0.5);
-    }
     cairo_stroke(cr);
     if ((r->frame + 1) % XSHEET_FRAMES_PER_SECOND == 0) {
         cairo_set_source_rgb(cr, 0.40, 0.41, 0.45);
         cairo_move_to(cr, 0, row.y + row.height - 0.5);
-        cairo_line_to(cr, XSHEET_WIDTH, row.y + row.height - 0.5);
+        cairo_line_to(cr, row.width, row.y + row.height - 0.5);
         cairo_stroke(cr);
     }
     cairo_set_source_rgb(cr, 0.65, 0.65, 0.68);
-    cairo_move_to(cr, XSHEET_FRAME_WIDTH - 0.5, row.y);
-    cairo_line_to(cr, XSHEET_FRAME_WIDTH - 0.5, row.y + row.height);
+    for (guint level = 0; level <= levels; level++) {
+        double x = level == 0 ? XSHEET_FRAME_WIDTH : xsheet_column_x(level);
+
+        cairo_move_to(cr, x - 0.5, row.y);
+        cairo_line_to(cr, x - 0.5, row.y + row.height);
+    }
     cairo_stroke(cr);
 
     if (r->marked && !r->blank) {
@@ -600,20 +690,24 @@ static void draw_xsheet_row(GtkWidget *widget, cairo_t *cr, const XSheetRow *r)
     }
 
     if (r->cursor) {
+        double x = xsheet_column_x(shot->level);
+
+        /* The row the sheet is on, and the cell of the level being drawn on. */
         cairo_set_source_rgb(cr, 0.15, 0.40, 0.85);
+        cairo_set_line_width(cr, 1);
+        cairo_rectangle(cr, row.x + 0.5, row.y + 0.5, row.width - 1, row.height - 1);
+        cairo_stroke(cr);
         cairo_set_line_width(cr, 2);
-        cairo_rectangle(cr, row.x + 1, row.y + 1, row.width - 2, row.height - 2);
+        cairo_rectangle(cr, x + 1, row.y + 1, XSHEET_COLUMN_WIDTH - 2, row.height - 2);
         cairo_stroke(cr);
         if (r->entry != NULL) {
             /* The number being typed replaces what is on the row until Enter. */
             cairo_set_source_rgb(cr, 1, 1, 1);
-            cairo_rectangle(cr, XSHEET_FRAME_WIDTH + 2, row.y + 2, XSHEET_DRAWING_WIDTH + 2,
-                            row.height - 4);
+            cairo_rectangle(cr, x + 2, row.y + 2, XSHEET_DRAWING_WIDTH + 2, row.height - 4);
             cairo_fill(cr);
             text = g_strdup_printf("<b>%s</b>\u2581", r->entry);
             cairo_set_source_rgb(cr, 0.15, 0.40, 0.85);
-            draw_text_in(widget, cr, text, XSHEET_FRAME_WIDTH, row.y, XSHEET_DRAWING_WIDTH + 2,
-                         row.height, FALSE);
+            draw_text_in(widget, cr, text, x, row.y, XSHEET_DRAWING_WIDTH + 2, row.height, FALSE);
             g_free(text);
         }
     }
@@ -643,16 +737,6 @@ static gboolean on_xsheet_draw(GtkWidget *widget, cairo_t *cr, gpointer user_dat
     for (int frame = first; frame <= last; frame++) {
         XSheetRow row = { .frame = (guint)frame, .blank = (guint)frame >= frames };
 
-        if (!row.blank) {
-            const Drawing *drawing = g_ptr_array_index(shot->frames, frame);
-
-            row.drawing = (guint)xsheet_drawing_at_frame(shot, (guint)frame);
-            row.run_first = shot_run_start(shot, (guint)frame) == (guint)frame;
-            row.run_last = shot_run_end(shot, (guint)frame) == (guint)frame + 1;
-            if (row.run_first)
-                row.run_length = shot_run_end(shot, (guint)frame) - (guint)frame;
-            row.current = drawing == shot_current_drawing(shot);
-        }
         row.marked = marked;
         row.in_range = (guint)frame >= range_first && (guint)frame <= range_last;
         row.first_mark = frame == shot->mark_first;
@@ -660,8 +744,50 @@ static gboolean on_xsheet_draw(GtkWidget *widget, cairo_t *cr, gpointer user_dat
         row.cursor = !app->playing && (guint)frame == shot->frame;
         row.playhead = app->playing && (guint)frame == app->play_frame;
         row.entry = row.cursor && app->entry_len > 0 ? app->entry : NULL;
-        draw_xsheet_row(widget, cr, &row);
+        draw_xsheet_row(widget, cr, shot, &row);
     }
+    return TRUE;
+}
+
+static gboolean on_xsheet_header_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data)
+{
+    App *app = user_data;
+    guint levels = shot_level_count(app->shot);
+
+    cairo_set_source_rgb(cr, DESK_RGB);
+    cairo_paint(cr);
+    for (guint level = 0; level < levels; level++) {
+        double x = xsheet_column_x(level);
+        gboolean selected = level == app->shot->level;
+        char *text = g_strdup_printf(selected ? "<b>Level %u</b>" : "Level %u", level + 1);
+
+        if (selected)
+            cairo_set_source_rgb(cr, 1.0, 0.70, 0.15);
+        else
+            cairo_set_source_rgb(cr, 0.80, 0.81, 0.83);
+        cairo_rectangle(cr, x, 0, XSHEET_COLUMN_WIDTH - 1, XSHEET_HEADER_HEIGHT - 1);
+        cairo_fill(cr);
+        cairo_set_source_rgb(cr, 0.12, 0.12, 0.14);
+        draw_text_in(widget, cr, text, x, 0, XSHEET_COLUMN_WIDTH - 1, XSHEET_HEADER_HEIGHT - 1,
+                     FALSE);
+        g_free(text);
+    }
+    return TRUE;
+}
+
+static gboolean on_xsheet_header_button_press(GtkWidget *widget, GdkEventButton *event,
+                                              gpointer user_data)
+{
+    App *app = user_data;
+    (void)widget;
+
+    if (event->button != GDK_BUTTON_PRIMARY || event->type != GDK_BUTTON_PRESS)
+        return FALSE;
+
+    stop_playback(app);
+    int level = xsheet_level_at(shot_level_count(app->shot), event->x);
+    if (level >= 0 && shot_select_level(app->shot, (guint)level))
+        show_current_drawing(app);
     return TRUE;
 }
 
@@ -680,7 +806,8 @@ static gboolean on_xsheet_button_press(GtkWidget *widget, GdkEventButton *event,
         return TRUE;
 
     app->entry_len = 0;
-    gboolean moved = shot_select_frame(app->shot, (guint)hit.frame);
+    gboolean moved = shot_select_level(app->shot, (guint)hit.level);
+    moved = shot_select_frame(app->shot, (guint)hit.frame) || moved;
     gboolean held = FALSE;
     if (hit.part == XSHEET_PART_SHORTER)
         held = shot_hold_less(app->shot, (guint)hit.frame);
@@ -703,6 +830,126 @@ static void on_add_drawing_clicked(GtkButton *button, gpointer user_data)
 
     stop_playback(app);
     shot_add_drawing(app->shot);
+    show_current_drawing(app);
+}
+
+static void on_add_level(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    stop_playback(app);
+    shot_add_level(app->shot);
+    show_current_drawing(app);
+}
+
+static void on_delete_level(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    stop_playback(app);
+    if (shot_delete_level(app->shot))
+        show_current_drawing(app);
+}
+
+static void on_add_level_clicked(GtkButton *button, gpointer user_data)
+{
+    (void)button;
+    on_add_level(NULL, NULL, user_data);
+}
+
+/* A picture that can be read as a PNG, or NULL with the reason in error. */
+static cairo_surface_t *read_picture(const char *path, GError **error)
+{
+    cairo_surface_t *picture = cairo_image_surface_create_from_png(path);
+    cairo_status_t status = cairo_surface_status(picture);
+
+    if (status == CAIRO_STATUS_SUCCESS)
+        return picture;
+    cairo_surface_destroy(picture);
+    if (status == CAIRO_STATUS_FILE_NOT_FOUND)
+        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_NOENT, "The file doesn\u2019t exist.");
+    else if (status == CAIRO_STATUS_READ_ERROR)
+        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
+                    "The file can\u2019t be read as a PNG picture.");
+    else
+        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED, "%s",
+                    cairo_status_to_string(status));
+    return NULL;
+}
+
+static void show_error(App *app, const char *message, const GError *error);
+
+static void on_set_background(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    GtkFileChooserNative *chooser = gtk_file_chooser_native_new(
+        "Choose Background Picture", GTK_WINDOW(app->window), GTK_FILE_CHOOSER_ACTION_OPEN,
+        "_Choose", "_Cancel");
+    GtkFileChooser *fc = GTK_FILE_CHOOSER(chooser);
+    GtkFileFilter *png = gtk_file_filter_new();
+
+    gtk_file_filter_set_name(png, "PNG pictures");
+    gtk_file_filter_add_mime_type(png, "image/png");
+    gtk_file_filter_add_pattern(png, "*.png");
+    gtk_file_chooser_add_filter(fc, png);
+    if (app->shot->background != NULL)
+        gtk_file_chooser_set_filename(fc, app->shot->background);
+    else if (app->path != NULL) {
+        char *dir = g_path_get_dirname(app->path);
+        gtk_file_chooser_set_current_folder(fc, dir);
+        g_free(dir);
+    }
+
+    if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(chooser)) == GTK_RESPONSE_ACCEPT) {
+        char *path = gtk_file_chooser_get_filename(fc);
+        GError *error = NULL;
+        cairo_surface_t *picture = read_picture(path, &error);
+
+        stop_playback(app);
+        if (picture == NULL) {
+            char *name = g_filename_display_name(path);
+            char *message = g_strdup_printf("Couldn\u2019t use \u201c%s\u201d", name);
+            show_error(app, message, error);
+            g_free(message);
+            g_free(name);
+            g_error_free(error);
+        } else {
+            cairo_surface_destroy(picture);
+            if (!shot_set_background(app->shot, path))
+                refresh_background(app, TRUE); /* the same file, perhaps changed */
+            show_current_drawing(app);
+        }
+        g_free(path);
+    }
+    g_object_unref(chooser);
+}
+
+static void on_remove_background(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    stop_playback(app);
+    if (shot_set_background(app->shot, NULL))
+        show_current_drawing(app);
+}
+
+static void on_reload_background(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    stop_playback(app);
+    refresh_background(app, TRUE);
     show_current_drawing(app);
 }
 
@@ -1022,6 +1269,17 @@ static GtkWidget *edit_menu_button(void)
     g_menu_append(drawing, "_Delete Drawing", "win.delete-drawing");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(drawing));
     g_object_unref(drawing);
+    GMenu *background = g_menu_new();
+    g_menu_append(background, "Set _Background\u2026", "win.set-background");
+    g_menu_append(background, "Reload Back_ground", "win.reload-background");
+    g_menu_append(background, "Remove Backgrou_nd", "win.remove-background");
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(background));
+    g_object_unref(background);
+    GMenu *level = g_menu_new();
+    g_menu_append(level, "Add _Level", "win.add-level");
+    g_menu_append(level, "Delete L_evel", "win.delete-level");
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(level));
+    g_object_unref(level);
     GtkWidget *button = menu_button("Edit", menu);
     g_object_unref(menu);
     return button;
@@ -1081,7 +1339,7 @@ static void commit_entry(App *app)
     guint start = app->shot->frame;
 
     shot_shoot_drawing(app->shot, start, number - 1, app->step);
-    shot_select_frame(app->shot, MIN(start + app->step, app->shot->frames->len));
+    shot_select_frame(app->shot, MIN(start + app->step, shot_frame_count(app->shot)));
     show_current_drawing(app);
 }
 
@@ -1188,6 +1446,14 @@ static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
         stop_playback(app);
         changed = shot_step(app->shot, +1);
         break;
+    case GDK_KEY_Page_Up:
+    case GDK_KEY_Page_Down:
+        stop_playback(app);
+        if (event->keyval == GDK_KEY_Page_Up)
+            changed = shot_select_level(app->shot, app->shot->level + 1);
+        else
+            changed = app->shot->level > 0 && shot_select_level(app->shot, app->shot->level - 1);
+        break;
     case GDK_KEY_Home:
         stop_playback(app);
         changed = shot_go_to(app->shot, 0);
@@ -1240,6 +1506,11 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { .name = "undo", .activate = on_undo },
         { .name = "redo", .activate = on_redo },
         { .name = "delete-drawing", .activate = on_delete_drawing },
+        { .name = "set-background", .activate = on_set_background },
+        { .name = "remove-background", .activate = on_remove_background },
+        { .name = "reload-background", .activate = on_reload_background },
+        { .name = "add-level", .activate = on_add_level },
+        { .name = "delete-level", .activate = on_delete_level },
         { .name = "delete-frame", .activate = on_delete_frame },
         { .name = "insert-frame", .activate = on_insert_frame },
         { .name = "mark-first", .activate = on_mark_first },
@@ -1289,6 +1560,17 @@ static void create_window(App *app, GtkApplication *gtk_app)
     gtk_widget_set_can_focus(add_button, FALSE);
     g_signal_connect(add_button, "clicked", G_CALLBACK(on_add_drawing_clicked), app);
     gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), add_button);
+
+    GtkWidget *add_level_button = gtk_button_new_with_label("Add Level");
+    gtk_widget_set_tooltip_text(add_level_button,
+                                "Add a level above this one, with its own drawings and its own "
+                                "column on the exposure sheet\n"
+                                "Every level shows on the paper; you draw on the selected one\n"
+                                "Click a level's column, or press Page Up or Page Down, to "
+                                "select it");
+    gtk_widget_set_can_focus(add_level_button, FALSE);
+    g_signal_connect(add_level_button, "clicked", G_CALLBACK(on_add_level_clicked), app);
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), add_level_button);
 
     /* Whether a number typed on the sheet fills one frame or two. */
     app->ones_button = gtk_radio_button_new_with_label(NULL, "Ones");
@@ -1343,7 +1625,7 @@ static void create_window(App *app, GtkApplication *gtk_app)
     app->xsheet = gtk_drawing_area_new();
     gtk_widget_add_events(app->xsheet, GDK_BUTTON_PRESS_MASK);
     gtk_widget_set_tooltip_text(app->xsheet,
-                                "Exposure sheet: the drawing shot on each frame\n"
+                                "Exposure sheet: the drawing shot on each frame, a column for each level\n"
                                 "Click a frame, type a drawing number and press Enter "
                                 "to shoot that drawing there (on two frames when on twos)\n"
                                 "\u2212 and + hold a run of frames for fewer or more "
@@ -1352,6 +1634,14 @@ static void create_window(App *app, GtkApplication *gtk_app)
                                 "[ and ] mark the first and last frame to play, \\ clears the marks");
     g_signal_connect(app->xsheet, "draw", G_CALLBACK(on_xsheet_draw), app);
     g_signal_connect(app->xsheet, "button-press-event", G_CALLBACK(on_xsheet_button_press), app);
+
+    app->xsheet_header = gtk_drawing_area_new();
+    gtk_widget_add_events(app->xsheet_header, GDK_BUTTON_PRESS_MASK);
+    gtk_widget_set_tooltip_text(app->xsheet_header,
+                                "Click a level to draw on it and edit its column");
+    g_signal_connect(app->xsheet_header, "draw", G_CALLBACK(on_xsheet_header_draw), app);
+    g_signal_connect(app->xsheet_header, "button-press-event",
+                     G_CALLBACK(on_xsheet_header_button_press), app);
 
     app->xsheet_scroller = gtk_scrolled_window_new(NULL, NULL);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(app->xsheet_scroller), GTK_POLICY_NEVER,
@@ -1370,7 +1660,10 @@ static void create_window(App *app, GtkApplication *gtk_app)
     gtk_box_pack_start(GTK_BOX(box), app->canvas, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_VERTICAL), FALSE, FALSE,
                        0);
-    gtk_box_pack_start(GTK_BOX(box), app->xsheet_scroller, FALSE, FALSE, 0);
+    GtkWidget *sheet_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_pack_start(GTK_BOX(sheet_box), app->xsheet_header, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(sheet_box), app->xsheet_scroller, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(box), sheet_box, FALSE, FALSE, 0);
     gtk_container_add(GTK_CONTAINER(app->window), box);
 
     g_signal_connect(app->window, "key-press-event", G_CALLBACK(on_window_key_press), app);
@@ -1432,6 +1725,8 @@ int main(int argc, char **argv)
     g_object_unref(gtk_app);
 
     g_clear_pointer(&app.sheet_cache, cairo_surface_destroy);
+    g_clear_pointer(&app.background, cairo_surface_destroy);
+    g_free(app.background_path);
     shot_free(app.shot);
     g_free(app.path);
     return status;

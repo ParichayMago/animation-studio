@@ -29,6 +29,17 @@ void area_to_paper(const PaperRect *rect, double ax, double ay, double *px, doub
 void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
                   const Drawing *before, const Drawing *after);
 
+/* Paints the desk, the paper and every level of the shot on it, the later levels
+ * over the earlier: the selected level's current drawing, and for each other
+ * level the drawing shot on the frame the sheet is on, if any. With light_box
+ * the selected level's neighbouring drawings (as shot_previous_drawing and
+ * shot_next_drawing give them) show faintly through the paper as in
+ * render_sheet. The background, a picture the caller has loaded (or NULL), is
+ * painted on the paper first, under every level, as large as fits on the paper
+ * and centred, with its shape kept; any paper it doesn't reach stays blank. */
+void render_shot(cairo_t *cr, const PaperRect *rect, const Shot *shot, gboolean light_box,
+                 cairo_surface_t *background);
+
 /* Paints a small picture of drawing on its sheet, with no desk around it and
  * nothing showing through. Lines are kept thick enough to see. */
 void render_thumbnail(cairo_t *cr, const PaperRect *rect, const Drawing *drawing);

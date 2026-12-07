@@ -5,7 +5,7 @@
 #include <string.h>
 
 #define MAGIC "animation-studio-shot"
-#define VERSION 3
+#define VERSION 5
 
 /* Shots of format 2 gave every drawing a single run of frames, up to this long. */
 #define V2_MAX_HOLD 99
@@ -18,35 +18,60 @@ static void append_number(GString *out, double value)
     g_string_append(out, g_ascii_formatd(buf, sizeof buf, "%.2f", value));
 }
 
-char *shot_to_text(const Shot *shot)
+/* The background as the file says it: relative to dir, the folder the file is
+ * in, when it is inside it, so the folder can be moved or shared. */
+static const char *background_in_file(const Shot *shot, const char *dir)
+{
+    const char *path = shot->background;
+    gsize length = dir != NULL ? strlen(dir) : 0;
+
+    if (length > 0 && g_path_is_absolute(path) && strncmp(path, dir, length) == 0 &&
+        path[length] == G_DIR_SEPARATOR && path[length + 1] != '\0')
+        return path + length + 1;
+    return path;
+}
+
+static char *shot_text(const Shot *shot, const char *dir)
 {
     GString *out = g_string_new(NULL);
 
     g_string_append_printf(out, MAGIC " %d\n", VERSION);
-    g_string_append_printf(out, "drawings %u\n", shot_count(shot));
-    for (guint d = 0; d < shot_count(shot); d++) {
-        const Drawing *drawing = g_ptr_array_index(shot->drawings, d);
-        g_string_append_printf(out, "drawing %u strokes %u\n", d + 1, drawing->strokes->len);
-        for (guint s = 0; s < drawing->strokes->len; s++) {
-            const Stroke *stroke = g_ptr_array_index(drawing->strokes, s);
-            g_string_append_printf(out, "stroke %u points %u\n", s + 1, stroke->points->len);
-            for (guint p = 0; p < stroke->points->len; p++) {
-                Point pt = g_array_index(stroke->points, Point, p);
-                append_number(out, pt.x);
-                g_string_append_c(out, ' ');
-                append_number(out, pt.y);
-                g_string_append_c(out, '\n');
+    if (shot->background != NULL)
+        g_string_append_printf(out, "background %s\n", background_in_file(shot, dir));
+    g_string_append_printf(out, "levels %u\n", shot_level_count(shot));
+    for (guint l = 0; l < shot_level_count(shot); l++) {
+        const Level *level = g_ptr_array_index(shot->levels, l);
+
+        g_string_append_printf(out, "level %u drawings %u\n", l + 1, level->drawings->len);
+        for (guint d = 0; d < level->drawings->len; d++) {
+            const Drawing *drawing = g_ptr_array_index(level->drawings, d);
+            g_string_append_printf(out, "drawing %u strokes %u\n", d + 1, drawing->strokes->len);
+            for (guint s = 0; s < drawing->strokes->len; s++) {
+                const Stroke *stroke = g_ptr_array_index(drawing->strokes, s);
+                g_string_append_printf(out, "stroke %u points %u\n", s + 1, stroke->points->len);
+                for (guint p = 0; p < stroke->points->len; p++) {
+                    Point pt = g_array_index(stroke->points, Point, p);
+                    append_number(out, pt.x);
+                    g_string_append_c(out, ' ');
+                    append_number(out, pt.y);
+                    g_string_append_c(out, '\n');
+                }
             }
         }
-    }
-    g_string_append_printf(out, "frames %u\n", shot->frames->len);
-    for (guint f = 0; f < shot->frames->len; f++) {
-        guint index = 0;
+        g_string_append_printf(out, "frames %u\n", level->frames->len);
+        for (guint f = 0; f < level->frames->len; f++) {
+            guint index = 0;
 
-        g_ptr_array_find(shot->drawings, g_ptr_array_index(shot->frames, f), &index);
-        g_string_append_printf(out, "%u\n", index + 1);
+            g_ptr_array_find(level->drawings, g_ptr_array_index(level->frames, f), &index);
+            g_string_append_printf(out, "%u\n", index + 1);
+        }
     }
     return g_string_free(out, FALSE);
+}
+
+char *shot_to_text(const Shot *shot)
+{
+    return shot_text(shot, NULL);
 }
 
 typedef struct {
@@ -164,8 +189,8 @@ static gboolean read_drawing(Reader *reader, Drawing *drawing, guint index, guin
     return TRUE;
 }
 
-/* Fills the sheet: from the frames lines of format 3, or from the drawings'
- * holds, one run each in order, for earlier formats. */
+/* Fills the level's column: from the frames lines of format 3 and later, or from
+ * the drawings' holds, one run each in order, for earlier formats. */
 static gboolean read_frames(Reader *reader, Shot *shot, const GArray *holds, GError **error)
 {
     guint drawings = shot_count(shot);
@@ -203,12 +228,49 @@ static gboolean read_frames(Reader *reader, Shot *shot, const GArray *holds, GEr
     return TRUE;
 }
 
+/* Reads the drawings and frames of one level into the selected level: a line
+ * "drawings <number>" first in formats before 4, which had only one level, and
+ * "level <number> drawings <number>" in format 4. */
+static gboolean read_level(Reader *reader, Shot *shot, guint level, GError **error)
+{
+    guint drawings = 0;
+    int used = -1;
+
+    if (reader->version < 4) {
+        const char *line = next_line(reader);
+
+        if (line == NULL || sscanf(line, "drawings %u%n", &drawings, &used) != 1 ||
+            used != (int)strlen(line) || drawings == 0)
+            return fail(error, reader, "\u201cdrawings <number>\u201d, at least 1");
+    } else {
+        if (!read_header(reader, "level", level, "drawings", &drawings, error))
+            return FALSE;
+        if (drawings == 0)
+            return fail(error, reader, "a level with at least one drawing");
+    }
+
+    GArray *holds = g_array_new(FALSE, FALSE, sizeof(guint));
+    gboolean ok = TRUE;
+
+    for (guint d = 1; ok && d <= drawings; d++) {
+        Drawing *drawing = d == 1 ? shot_current_drawing(shot) : shot_add_drawing(shot);
+        guint hold;
+
+        ok = read_drawing(reader, drawing, d, &hold, error);
+        g_array_append_val(holds, hold);
+    }
+    if (ok)
+        ok = read_frames(reader, shot, holds, error);
+    g_array_free(holds, TRUE);
+    return ok;
+}
+
 static gboolean read_shot(Reader *reader, Shot *shot, GError **error)
 {
     const char *line = next_line(reader);
     int version = 0;
     int used = -1;
-    guint drawings = 0;
+    guint levels = 1;
 
     if (line == NULL || sscanf(line, MAGIC " %d%n", &version, &used) != 1 ||
         used != (int)strlen(line) || version < 1) {
@@ -225,26 +287,30 @@ static gboolean read_shot(Reader *reader, Shot *shot, GError **error)
         return FALSE;
     }
 
-    line = next_line(reader);
-    if (line == NULL || sscanf(line, "drawings %u%n", &drawings, &used) != 1 ||
-        used != (int)strlen(line) || drawings == 0)
-        return fail(error, reader, "\u201cdrawings <number>\u201d, at least 1");
+    if (version >= 5) {
+        const char *key = "background ";
 
-    GArray *holds = g_array_new(FALSE, FALSE, sizeof(guint));
-    gboolean ok = TRUE;
-
-    for (guint d = 1; ok && d <= drawings; d++) {
-        Drawing *drawing = d == 1 ? shot_current_drawing(shot) : shot_add_drawing(shot);
-        guint hold;
-
-        ok = read_drawing(reader, drawing, d, &hold, error);
-        g_array_append_val(holds, hold);
+        line = next_line(reader);
+        if (line != NULL && strncmp(line, key, strlen(key)) == 0) {
+            if (line[strlen(key)] == '\0')
+                return fail(error, reader, "\u201cbackground <path>\u201d");
+            shot->background = g_strdup(line + strlen(key));
+        } else {
+            reader->next--;
+        }
     }
-    if (ok)
-        ok = read_frames(reader, shot, holds, error);
-    g_array_free(holds, TRUE);
-    if (!ok)
-        return FALSE;
+    if (version >= 4) {
+        line = next_line(reader);
+        if (line == NULL || sscanf(line, "levels %u%n", &levels, &used) != 1 ||
+            used != (int)strlen(line) || levels == 0 || !g_ascii_isdigit(line[7]))
+            return fail(error, reader, "\u201clevels <number>\u201d, at least 1");
+    }
+    for (guint l = 1; l <= levels; l++) {
+        if (l > 1)
+            shot_add_level(shot);
+        if (!read_level(reader, shot, l, error))
+            return FALSE;
+    }
 
     if (next_line(reader) != NULL)
         return fail(error, reader, "the end of the file");
@@ -273,9 +339,19 @@ Shot *shot_from_text(const char *text, GError **error)
     return shot;
 }
 
+/* path as an absolute path, whatever folder the program was started in. */
+static char *absolute_path(const char *path)
+{
+    return g_canonicalize_filename(path, NULL);
+}
+
 gboolean shot_save(const Shot *shot, const char *path, GError **error)
 {
-    char *text = shot_to_text(shot);
+    char *full = absolute_path(path);
+    char *dir = g_path_get_dirname(full);
+    char *text = shot_text(shot, dir);
+    g_free(dir);
+    g_free(full);
     gboolean ok = g_file_set_contents(path, text, -1, error);
     g_free(text);
     return ok;
@@ -296,5 +372,15 @@ Shot *shot_load(const char *path, GError **error)
     }
     Shot *shot = shot_from_text(text, error);
     g_free(text);
+    if (shot != NULL && shot->background != NULL && !g_path_is_absolute(shot->background)) {
+        char *full = absolute_path(path);
+        char *dir = g_path_get_dirname(full);
+        char *background = g_canonicalize_filename(shot->background, dir);
+
+        g_free(shot->background);
+        shot->background = background;
+        g_free(dir);
+        g_free(full);
+    }
     return shot;
 }

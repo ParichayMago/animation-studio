@@ -108,6 +108,17 @@ static void paint_paper(cairo_t *cr, const PaperRect *rect)
     cairo_fill(cr);
 }
 
+/* One level's drawing, with its light-box neighbours showing faintly behind it. */
+static void render_level(cairo_t *cr, const Drawing *drawing, const Drawing *before,
+                         const Drawing *after)
+{
+    render_light_box_drawing(cr, before, BEFORE_TINT);
+    render_light_box_drawing(cr, after, AFTER_TINT);
+    set_pencil(cr);
+    if (drawing != NULL)
+        render_strokes(cr, drawing);
+}
+
 void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
                   const Drawing *before, const Drawing *after)
 {
@@ -118,10 +129,50 @@ void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
     paint_paper(cr, rect);
 
     enter_paper(cr, rect);
-    render_light_box_drawing(cr, before, BEFORE_TINT);
-    render_light_box_drawing(cr, after, AFTER_TINT);
-    set_pencil(cr);
-    render_strokes(cr, drawing);
+    render_level(cr, drawing, before, after);
+
+    cairo_restore(cr);
+}
+
+/* Paints the picture as large as fits on the paper, centred, keeping its shape. */
+static void render_background(cairo_t *cr, cairo_surface_t *picture)
+{
+    double width = cairo_image_surface_get_width(picture);
+    double height = cairo_image_surface_get_height(picture);
+
+    if (width < 1 || height < 1)
+        return;
+    double scale = MIN(PAPER_WIDTH / width, PAPER_HEIGHT / height);
+
+    cairo_save(cr);
+    cairo_translate(cr, (PAPER_WIDTH - width * scale) / 2, (PAPER_HEIGHT - height * scale) / 2);
+    cairo_scale(cr, scale, scale);
+    cairo_set_source_surface(cr, picture, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
+    cairo_paint(cr);
+    cairo_restore(cr);
+}
+
+void render_shot(cairo_t *cr, const PaperRect *rect, const Shot *shot, gboolean light_box,
+                 cairo_surface_t *background)
+{
+    cairo_save(cr);
+
+    cairo_set_source_rgb(cr, DESK_RGB);
+    cairo_paint(cr);
+    paint_paper(cr, rect);
+
+    enter_paper(cr, rect);
+    if (background != NULL)
+        render_background(cr, background);
+    for (guint level = 0; level < shot_level_count(shot); level++) {
+        if (level == shot->level)
+            render_level(cr, shot_current_drawing(shot),
+                         light_box ? shot_previous_drawing(shot) : NULL,
+                         light_box ? shot_next_drawing(shot) : NULL);
+        else
+            render_level(cr, shot_level_drawing_at(shot, level, shot->frame), NULL, NULL);
+    }
 
     cairo_restore(cr);
 }

@@ -20,6 +20,11 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | -------------------------------- | --------------------------------------- |
 | Drag with the left mouse button  | Draw in pencil on the sheet             |
 | Click **Add Drawing**            | Add a blank drawing after this one      |
+| Click **Add Level**, or **Edit** → **Add Level** | Add a level above this one, with its own drawings and its own column on the sheet |
+| Click a level's name above the sheet, or a cell in its column; `Page Up` / `Page Down` | Pick the level above / below to draw on |
+| **Edit** → **Delete Level**      | Delete the level you are on, with its drawings and column |
+| **Edit** → **Set Background…**   | Pick a PNG to sit under all the levels, fitted to the paper |
+| **Edit** → **Reload Background** / **Remove Background** | Read the picture again after painting over it / take it away |
 | `←` or `,`                       | Go to the previous drawing              |
 | `→` or `.`                       | Go to the next drawing                  |
 | `Home` / `End`                   | Go to the first / last drawing          |
@@ -61,7 +66,7 @@ drawing in view.
 
 The exposure sheet down the right of the window times the shot the way a paper
 one does: a row for every frame, numbered from 1, with the number of the drawing
-shot on that frame. A drawing's number is written on the first frame of each run
+shot on that frame in a column for each level (see the paragraphs on levels, below). A drawing's number is written on the first frame of each run
 of frames it is shot for, and a line carries it down the rest of the run. Every
 drawing you add starts on twos, shot for two frames, after the run the sheet is
 on (or at the end, if it is on the blank row).
@@ -110,19 +115,64 @@ Undo and redo take you to the drawing they change, so you can see what went
 away or came back. Undo goes back as far as when the shot was opened; drawing
 something new after undoing clears what you could redo.
 
+A level is like a cel on the pegs: its own drawings, numbered from 1, and its
+own column on the exposure sheet saying which of them is shot on each frame.
+Every level shows on the paper at once, the later levels over the earlier ones,
+and you draw on whichever level you have picked: its name above the sheet is
+orange, the strip down the left shows its drawings, and the drawing number
+typed on the sheet, **Add Drawing**, `←` `→` and the rest of the keys above all
+work on it. A shot starts with one level, and the title bar says which level you
+are on once there are more.
+
+**Add Level** puts a new level above the one you are on, with one blank drawing
+shot on every frame of the sheet so far. That is how to draw a ground line once
+and hold it under the whole shot. The light box (red and green) shows only the
+neighbouring drawings of the level you are on; the other levels show as they are
+shot on the frame the sheet is on, and while the shot plays.
+
+Each column is edited on its own: **+** and **−**, `+` and `-`, `Delete` and
+`Insert`, typing a drawing number, and `Ctrl+Delete` change only the level you
+are on, so the ground stays put while the ball is retimed. Click a cell in
+another column to move to that level and frame. A column can end before the
+shot does (the level then shows nothing on the frames after it); the sheet
+always has as many rows as the longest column. Typing a number on a row past the
+end of the column you are on holds that column's last drawing on the frames in
+between. Marks for playback are rows, and play every level; they move with
+the frames of the column you edit.
+
+`Ctrl+Z` undoes adding and deleting levels like any other edit, and goes to
+the level the edit was on. Deleting a level takes you to the level that was
+above it, or the one below if it was the top one; a shot always keeps at least
+one level.
+
+A background is a PNG picture that sits on the paper under every level: **Edit** →
+**Set Background…** picks the file. It is shown as large as fits on the paper,
+centred, keeping its shape, so a picture that isn't 4:3 leaves bare paper at its
+sides or top and bottom; the paper is 1600 by 1200 units, so a 4:3 picture
+fits exactly. It shows behind every frame of the shot and while it plays, but
+not in the strip's small pictures or the light box. The shot remembers which
+file it uses, not the picture itself, so after repainting the file in the other
+program, use **Reload Background** to see the change. Setting or removing the
+background is an edit like any other and can be undone. If the file has gone
+missing when the shot is opened, the title bar says "background not found" and
+the shot keeps its path, so putting the file back and choosing **Reload
+Background** is enough.
+
 A shot is saved as one `.shot` file wherever you choose. The title shows the
 file's name, with a `*` in front while there are unsaved changes; if you start
 a new shot, open another or quit with unsaved changes, you are asked whether
 to save first. The file is plain text, described at the top of
-`src/shot_file.h`; it also keeps the exposure sheet. Shots saved by earlier
-versions open with every drawing on twos, or as long as it was held.
+`src/shot_file.h`; it also keeps the levels, the exposure sheet and the background's
+path. A background in the same folder as the shot file, or inside it, is saved as a path
+relative to it, so the folder can be moved or shared with the pictures. Shots saved by earlier
+versions open as a single level, with every drawing on twos, or as long as it was held.
 
 ## Layout
 
-- `src/shot.c` – the drawings in a shot and the pencil strokes on each one
+- `src/shot.c` – the levels in a shot, the drawings in each and the pencil strokes on each one
 - `src/shot_file.c` – saving a shot to a file and reading it back
 - `src/strip.c` – where each picture sits in the strip down the left
-- `src/xsheet.c` – the rows of the exposure sheet down the right, what a click on it hits, and which frame playback shows when
+- `src/xsheet.c` – the rows and level columns of the exposure sheet down the right, what a click on it hits, and which frame playback shows when
 - `src/render.c` – fitting the 4:3 sheet into the window and drawing it with cairo
 - `src/main.c` – the GTK window, mouse and keyboard handling
 - `tests/` – tests for everything outside `main.c`, run by CTest
