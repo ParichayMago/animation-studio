@@ -4000,6 +4000,28 @@ static void test_the_camera_holds_before_the_first_position_and_after_the_last(v
     shot_free(shot);
 }
 
+static void test_the_camera_eases_out_and_in(void)
+{
+    g_assert_cmpfloat(camera_ease(0), ==, 0);
+    g_assert_cmpfloat(camera_ease(1), ==, 1);
+    g_assert_cmpfloat(camera_ease(0.5), ==, 0.5);
+    g_assert_cmpfloat(camera_ease(-3), ==, 0);
+    g_assert_cmpfloat(camera_ease(7), ==, 1);
+    g_assert_cmpfloat_with_epsilon(camera_ease(0.2) + camera_ease(0.8), 1, 1e-12);
+    double last = 0;
+
+    for (int i = 1; i <= 100; i++) {
+        double e = camera_ease(i / 100.0);
+
+        g_assert_cmpfloat(e, >, last);
+        last = e;
+    }
+    /* Slow at the ends, and quickest in the middle. */
+    g_assert_cmpfloat(camera_ease(0.01), <, 0.01 / 10);
+    g_assert_cmpfloat(1 - camera_ease(0.99), <, 0.01 / 10);
+    g_assert_cmpfloat(camera_ease(0.55) - camera_ease(0.45), >, 0.1 * 1.4);
+}
+
 static void test_the_camera_goes_from_wide_on_frame_1_to_tight_on_frame_26(void)
 {
     Shot *shot = make_shot_of_frames(30);
@@ -4009,22 +4031,56 @@ static void test_the_camera_goes_from_wide_on_frame_1_to_tight_on_frame_26(void)
 
     assert_camera(shot_camera_at(shot, 0), WIDE);
     assert_camera(shot_camera_at(shot, 25), TIGHT);
-    Camera mid = shot_camera_at(shot, 10); /* 10 of the 25 steps */
-    assert_camera(mid, camera_between(&(Camera){ 0, 0, PAPER_WIDTH }, &(Camera){ 600, 400, 400 },
-                                      10.0 / 25.0));
-    /* Every frame is narrower than the one before it, and steadily so. */
+    Camera wide = WIDE;
+    Camera tight = TIGHT;
+    assert_camera(shot_camera_at(shot, 10),
+                  camera_between(&wide, &tight, camera_ease(10.0 / 25.0)));
+
+    /* Every frame to frame 26 is narrower than the one before it, and then it holds. */
+    double step[30] = { 0 };
+
     for (guint f = 1; f < 30; f++) {
         Camera before = shot_camera_at(shot, f - 1);
         Camera now = shot_camera_at(shot, f);
 
+        step[f] = before.width - now.width;
         if (f <= 25)
-            g_assert_cmpfloat(now.width, <, before.width);
+            g_assert_cmpfloat(step[f], >, 0);
         else
-            g_assert_cmpfloat(now.width, ==, before.width);
-        if (f > 1 && f <= 25)
-            g_assert_cmpfloat_with_epsilon(before.width - now.width,
-                                           shot_camera_at(shot, f - 2).width - before.width, 1e-9);
+            g_assert_cmpfloat(step[f], ==, 0);
     }
+    /* Small steps leaving the first position and arriving at the last, large ones
+     * in the middle, the same either side. */
+    g_assert_cmpfloat(step[1], <, step[2]);
+    g_assert_cmpfloat(step[25], <, step[24]);
+    g_assert_cmpfloat(step[1], <, step[13] / 5);
+    g_assert_cmpfloat(step[25], <, step[13] / 5);
+    g_assert_cmpfloat_with_epsilon(step[1], step[25], 1e-9);
+    g_assert_cmpfloat_with_epsilon(step[5], step[21], 1e-9);
+    for (guint f = 2; f <= 13; f++)
+        g_assert_cmpfloat(step[f], >=, step[f - 1]);
+    for (guint f = 14; f <= 25; f++)
+        g_assert_cmpfloat(step[f], <=, step[f - 1]);
+    shot_free(shot);
+}
+
+static void test_the_camera_eases_through_every_position_it_is_given(void)
+{
+    Shot *shot = make_shot_of_frames(30);
+
+    shot_set_camera(shot, 0, WIDE);
+    shot_set_camera(shot, 10, (Camera){ 100, 100, 800 });
+    shot_set_camera(shot, 20, TIGHT);
+
+    /* Each stretch eases on its own, so the camera slows to every position. */
+    double into = shot_camera_at(shot, 9).width - shot_camera_at(shot, 10).width;
+    double middle = shot_camera_at(shot, 4).width - shot_camera_at(shot, 5).width;
+    double out = shot_camera_at(shot, 10).width - shot_camera_at(shot, 11).width;
+
+    g_assert_cmpfloat(into, <, middle);
+    g_assert_cmpfloat(out, <, shot_camera_at(shot, 14).width - shot_camera_at(shot, 15).width);
+    g_assert_cmpfloat(into, >, 0);
+    g_assert_cmpfloat(out, >, 0);
     shot_free(shot);
 }
 
@@ -4422,6 +4478,83 @@ static void test_a_click_in_the_camera_column_is_on_its_row_and_the_selected_lev
     shot_free(shot);
 }
 
+static void add_red_block(Shot *shot)
+{
+    Fill *fill = drawing_begin_fill(shot_current_drawing(shot), 0xe53935);
+    GArray *loop = fill_begin_loop(fill);
+    Point corners[] = { { 400, 300 }, { 800, 300 }, { 800, 600 }, { 400, 600 } };
+
+    g_array_append_vals(loop, corners, 4);
+}
+
+static void test_the_camera_view_fills_the_sheet_with_the_field(void)
+{
+    Shot *shot = shot_new();
+    PaperRect rect = paper_rect_place(10, 20, 400); /* 1 pixel to 4 paper units */
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 420, 320);
+    cairo_t *cr = cairo_create(surface);
+    Camera field = { 400, 300, 800 }; /* 2 paper units to the pixel */
+
+    add_red_block(shot);
+
+    /* The whole paper: the block is the 100 by 75 pixels at 110, 95. */
+    render_shot(cr, &rect, shot, FALSE, NULL, 1.0);
+    g_assert_cmphex(pixel_at(surface, 150, 120), ==, 0xe53935);
+    g_assert_cmphex(pixel_at(surface, 250, 120), !=, 0xe53935);
+
+    /* Through the camera it takes up a quarter of the sheet, from its top-left corner. */
+    render_shot_through_camera(cr, &rect, shot, &field, NULL);
+    g_assert_cmphex(pixel_at(surface, 10 + 100, 20 + 75), ==, 0xe53935);
+    g_assert_cmphex(pixel_at(surface, 10 + 2, 20 + 2), ==, 0xe53935);
+    g_assert_cmphex(pixel_at(surface, 10 + 198, 20 + 148), ==, 0xe53935);
+    g_assert_cmphex(pixel_at(surface, 10 + 202, 20 + 75), !=, 0xe53935);
+    g_assert_cmphex(pixel_at(surface, 10 + 100, 20 + 152), !=, 0xe53935);
+    /* The paper's blank colour reaches the edges of the sheet, and the desk stays outside it. */
+    g_assert_cmphex(pixel_at(surface, 10 + 398, 20 + 298), ==, pixel_at(surface, 10 + 300, 20 + 200));
+    g_assert_cmphex(pixel_at(surface, 5, 5), !=, pixel_at(surface, 10 + 300, 20 + 200));
+
+    /* The whole paper as the field is the same as no camera at all. */
+    Camera whole = camera_whole_paper();
+    cairo_t *cr2;
+    cairo_surface_t *other = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 420, 320);
+
+    render_shot_through_camera(cr, &rect, shot, &whole, NULL);
+    cr2 = cairo_create(other);
+    render_shot(cr2, &rect, shot, FALSE, NULL, 1.0);
+    for (int y = 0; y < 320; y += 13)
+        for (int x = 0; x < 420; x += 11)
+            g_assert_cmphex(pixel_at(surface, x, y), ==, pixel_at(other, x, y));
+    cairo_destroy(cr2);
+    cairo_surface_destroy(other);
+
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+    shot_free(shot);
+}
+
+static void test_the_camera_view_shows_the_other_levels_on_the_frame_the_sheet_is_on(void)
+{
+    Shot *shot = make_shot_of_frames(4);
+    PaperRect rect = paper_rect_place(0, 0, 400);
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 400, 300);
+    cairo_t *cr = cairo_create(surface);
+    Camera field = { 400, 300, 800 };
+
+    shot_add_level(shot);
+    add_red_block(shot); /* on the new level, which is selected */
+    shot_select_level(shot, 0);
+    shot_set_level_hidden(shot, 1, TRUE);
+    render_shot_through_camera(cr, &rect, shot, &field, NULL);
+    g_assert_cmphex(pixel_at(surface, 100, 75), !=, 0xe53935);
+    shot_set_level_hidden(shot, 1, FALSE);
+    render_shot_through_camera(cr, &rect, shot, &field, NULL);
+    g_assert_cmphex(pixel_at(surface, 100, 75), ==, 0xe53935);
+
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+    shot_free(shot);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -4595,6 +4728,8 @@ int main(int argc, char **argv)
     g_test_add_func("/camera/clamp", test_a_camera_field_is_kept_on_the_paper_in_its_shape);
     g_test_add_func("/camera/between", test_the_camera_travels_in_a_straight_line_between_two_fields);
     g_test_add_func("/camera/hold", test_the_camera_holds_before_the_first_position_and_after_the_last);
+    g_test_add_func("/camera/ease", test_the_camera_eases_out_and_in);
+    g_test_add_func("/camera/ease-every-position", test_the_camera_eases_through_every_position_it_is_given);
     g_test_add_func("/camera/wide-to-tight", test_the_camera_goes_from_wide_on_frame_1_to_tight_on_frame_26);
     g_test_add_func("/camera/order", test_positions_are_kept_in_order_of_frame_whatever_order_they_are_set_in);
     g_test_add_func("/camera/equal-position", test_setting_a_position_equal_to_where_the_camera_is_still_makes_a_mark);
@@ -4610,6 +4745,8 @@ int main(int argc, char **argv)
     g_test_add_func("/camera/frames-move", test_positions_stay_on_their_frames_when_a_levels_frames_move);
     g_test_add_func("/camera/forget-history", test_forgetting_history_keeps_the_positions);
     g_test_add_func("/camera/xsheet-column", test_a_click_in_the_camera_column_is_on_its_row_and_the_selected_level);
+    g_test_add_func("/camera/view", test_the_camera_view_fills_the_sheet_with_the_field);
+    g_test_add_func("/camera/view-levels", test_the_camera_view_shows_the_other_levels_on_the_frame_the_sheet_is_on);
     g_test_add_func("/camera/hit-test", test_camera_hit_test_finds_corners_then_body);
     g_test_add_func("/camera/hit-test-nearer", test_camera_hit_test_takes_the_nearer_of_two_corners);
     g_test_add_func("/camera/move", test_the_camera_can_be_moved_about_but_not_off_the_paper);

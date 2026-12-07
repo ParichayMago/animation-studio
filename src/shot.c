@@ -212,6 +212,12 @@ Camera camera_between(const Camera *a, const Camera *b, double t)
     return camera_clamp(between);
 }
 
+double camera_ease(double t)
+{
+    t = CLAMP(t, 0.0, 1.0);
+    return t * t * (3 - 2 * t);
+}
+
 Shot *shot_new(void)
 {
     Shot *shot = g_new0(Shot, 1);
@@ -742,7 +748,8 @@ Camera shot_camera_at(const Shot *shot, guint frame)
     const CameraKey *to = &g_array_index(shot->camera_keys, CameraKey, after);
 
     return camera_between(&from->camera, &to->camera,
-                          (double)(frame - from->frame) / (double)(to->frame - from->frame));
+                          camera_ease((double)(frame - from->frame) /
+                                      (double)(to->frame - from->frame)));
 }
 
 void shot_begin_camera(Shot *shot)

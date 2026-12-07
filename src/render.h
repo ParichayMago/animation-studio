@@ -41,6 +41,14 @@ void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
 void render_shot(cairo_t *cr, const PaperRect *rect, const Shot *shot, gboolean light_box,
                  cairo_surface_t *background, double background_strength);
 
+/* Paints what the camera sees on the frame the sheet is on: the desk and a sheet
+ * of paper at rect, with the part of the shot inside camera, a field in paper
+ * units, filling the sheet. It is the shot as it will be seen, without the light
+ * box or any washing out of the background, and without any frame marking the
+ * camera. Lines and the background grow with the zoom. */
+void render_shot_through_camera(cairo_t *cr, const PaperRect *rect, const Shot *shot,
+                                const Camera *camera, cairo_surface_t *background);
+
 /* How strongly the background is painted when it is washed out so pencil lines
  * show over it: about a third, the rest of the way to the blank paper. */
 #define BACKGROUND_WASHED_OUT 0.33

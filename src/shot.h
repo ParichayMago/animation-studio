@@ -41,6 +41,13 @@ gboolean camera_equal(const Camera *a, const Camera *b);
  * straight line and grows or shrinks steadily. */
 Camera camera_between(const Camera *a, const Camera *b, double t);
 
+/* How far along its way the camera is a fraction t of the way through the time
+ * between two positions, from 0 to 1: slow to leave the first, fastest in the
+ * middle, slow to arrive at the last (a smoothstep, 3t² − 2t³; its speed is nothing
+ * at either end and twice the average at the middle). t outside 0 to 1 counts as
+ * the nearer end. */
+double camera_ease(double t);
+
 /* A position the camera has been given on a frame of the sheet. */
 typedef struct {
     guint frame; /* a row of the sheet, from 0 */
@@ -116,8 +123,9 @@ typedef struct {
     /* The frames the camera has a position set on, in order of frame, one at
      * most to a frame. The camera sees the whole paper while there are none, holds
      * the first position on the frames before it and the last on the frames after,
-     * and travels in a straight line between positions on the frames in between
-     * (see shot_camera_at). Like the columns of the levels they are rows of the
+     * and travels in a straight line between positions on the frames in between,
+     * easing out of each position and into the next (see shot_camera_at and
+     * camera_ease). Like the columns of the levels they are rows of the
      * sheet, and don't move when frames are inserted or deleted in a level. Edits
      * to them can be undone, and they are saved with the shot. */
     GArray *camera_keys; /* of CameraKey */

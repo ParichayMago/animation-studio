@@ -188,16 +188,11 @@ static void render_background(cairo_t *cr, cairo_surface_t *picture, double stre
     cairo_restore(cr);
 }
 
-void render_shot(cairo_t *cr, const PaperRect *rect, const Shot *shot, gboolean light_box,
-                 cairo_surface_t *background, double background_strength)
+/* Paints the background and every level that is shown, in paper units, onto
+ * whatever is already on the paper. */
+static void render_levels(cairo_t *cr, const Shot *shot, gboolean light_box,
+                          cairo_surface_t *background, double background_strength)
 {
-    cairo_save(cr);
-
-    cairo_set_source_rgb(cr, DESK_RGB);
-    cairo_paint(cr);
-    paint_paper(cr, rect);
-
-    enter_paper(cr, rect);
     if (background != NULL)
         render_background(cr, background, background_strength);
     for (guint level = 0; level < shot_level_count(shot); level++) {
@@ -210,6 +205,39 @@ void render_shot(cairo_t *cr, const PaperRect *rect, const Shot *shot, gboolean 
         else
             render_level(cr, shot_level_drawing_at(shot, level, shot->frame), NULL, NULL);
     }
+}
+
+void render_shot(cairo_t *cr, const PaperRect *rect, const Shot *shot, gboolean light_box,
+                 cairo_surface_t *background, double background_strength)
+{
+    cairo_save(cr);
+
+    cairo_set_source_rgb(cr, DESK_RGB);
+    cairo_paint(cr);
+    paint_paper(cr, rect);
+
+    enter_paper(cr, rect);
+    render_levels(cr, shot, light_box, background, background_strength);
+
+    cairo_restore(cr);
+}
+
+void render_shot_through_camera(cairo_t *cr, const PaperRect *rect, const Shot *shot,
+                                const Camera *camera, cairo_surface_t *background)
+{
+    cairo_save(cr);
+
+    cairo_set_source_rgb(cr, DESK_RGB);
+    cairo_paint(cr);
+    paint_paper(cr, rect);
+
+    enter_paper(cr, rect);
+    /* Paper units now run so that the camera's field is the whole of the rect. */
+    double zoom = PAPER_WIDTH / camera->width;
+
+    cairo_scale(cr, zoom, zoom);
+    cairo_translate(cr, -camera->x, -camera->y);
+    render_levels(cr, shot, FALSE, background, 1.0);
 
     cairo_restore(cr);
 }

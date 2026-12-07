@@ -93,6 +93,8 @@ typedef struct {
     char *background_path;
     gboolean background_missing;
 
+    gboolean camera_view; /* show only what the camera sees, filling the paper, as the shot will look;
+                             nothing can be drawn or dragged on it */
     gboolean light_box; /* show the drawings before and after through the paper */
     gboolean wash_background; /* paint the background faintly, so pencil lines show over it;
                                  playback shows it as it is */
@@ -198,10 +200,11 @@ static void update_title(App *app)
                                         hidden || locked ? " (" : "", hidden ? "hidden" : "",
                                         hidden && locked ? ", " : "", locked ? "locked)" : "")
                       : g_strdup("");
-    char *subtitle = g_strdup_printf("%sDrawing %u of %u \u00b7 %u %s%s%s%s%s%s", level,
+    char *subtitle = g_strdup_printf("%sDrawing %u of %u \u00b7 %u %s%s%s%s%s%s%s", level,
                                      app->shot->current + 1, shot_count(app->shot), frames,
                                      frames == 1 ? "frame" : "frames", range ? range : "",
                                      app->playing ? " \u00b7 playing" : "",
+                                     app->camera_view ? " \u00b7 camera view" : "",
                                      app->light_box ? "" : " \u00b7 light box off",
                                      app->background_missing ? " \u00b7 background not found" : "",
                                      app->wash_background && !app->playing && app->shot->background != NULL
@@ -408,8 +411,14 @@ static void ensure_cache(App *app)
 
     PaperRect rect = canvas_paper_rect(app);
     cairo_t *cr = cairo_create(app->sheet_cache);
-    render_shot(cr, &rect, app->shot, app->light_box && !app->playing, app->background,
-                app->wash_background && !app->playing ? BACKGROUND_WASHED_OUT : 1.0);
+    if (app->camera_view) {
+        Camera camera = shot_camera_at(app->shot, app->shot->frame);
+
+        render_shot_through_camera(cr, &rect, app->shot, &camera, app->background);
+    } else {
+        render_shot(cr, &rect, app->shot, app->light_box && !app->playing, app->background,
+                    app->wash_background && !app->playing ? BACKGROUND_WASHED_OUT : 1.0);
+    }
     cairo_destroy(cr);
     app->cache_valid = TRUE;
 }
@@ -422,6 +431,8 @@ static gboolean on_canvas_draw(GtkWidget *widget, cairo_t *cr, gpointer user_dat
     ensure_cache(app);
     cairo_set_source_surface(cr, app->sheet_cache, 0, 0);
     cairo_paint(cr);
+    if (app->camera_view)
+        return TRUE;
     if (app->tool == TOOL_ERASER && app->pointer_over && !app->playing) {
         PaperRect rect = canvas_paper_rect(app);
         double radius = ERASER_RADIUS * rect.scale;
@@ -501,6 +512,11 @@ static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
         return FALSE;
 
     stop_playback(app);
+    if (app->camera_view) {
+        /* What is on show is the camera's view, not the paper anything could be drawn on. */
+        beep(app);
+        return TRUE;
+    }
     PaperRect rect = canvas_paper_rect(app);
     area_to_paper(&rect, event->x, event->y, &px, &py);
     if (app->tool == TOOL_CAMERA) {
@@ -623,6 +639,8 @@ static gboolean on_canvas_motion(GtkWidget *widget, GdkEventMotion *event,
     App *app = user_data;
     Point from, to;
 
+    if (app->camera_view)
+        return FALSE;
     if (app->tool == TOOL_ERASER) {
         if (app->pointer_over)
             queue_eraser_ring(app);
@@ -1496,6 +1514,18 @@ static void on_delete_frame(GSimpleAction *action, GVariant *parameter, gpointer
         show_current_drawing(app);
 }
 
+static void on_camera_view_changed(GSimpleAction *action, GVariant *value, gpointer user_data)
+{
+    App *app = user_data;
+
+    g_simple_action_set_state(action, value);
+    app->camera_view = g_variant_get_boolean(value);
+    end_drag(app);
+    app->cache_valid = FALSE;
+    update_title(app);
+    gtk_widget_queue_draw(app->canvas);
+}
+
 static void on_set_camera_position(GSimpleAction *action, GVariant *parameter, gpointer user_data)
 {
     App *app = user_data;
@@ -1506,6 +1536,7 @@ static void on_set_camera_position(GSimpleAction *action, GVariant *parameter, g
     Camera camera = shot_camera_at(app->shot, app->shot->frame);
 
     if (shot_set_camera(app->shot, app->shot->frame, camera)) {
+        app->cache_valid = FALSE;
         update_title(app);
         gtk_widget_queue_draw(app->canvas);
         gtk_widget_queue_draw(app->xsheet);
@@ -1521,6 +1552,7 @@ static void on_remove_camera_position(GSimpleAction *action, GVariant *parameter
 
     stop_playback(app);
     if (shot_remove_camera_key(app->shot, app->shot->frame)) {
+        app->cache_valid = FALSE;
         update_title(app);
         gtk_widget_queue_draw(app->canvas);
         gtk_widget_queue_draw(app->xsheet);
@@ -1790,8 +1822,9 @@ static GtkWidget *edit_menu_button(void)
     g_menu_append_section(menu, NULL, G_MENU_MODEL(frame));
     g_object_unref(frame);
     GMenu *camera = g_menu_new();
+    g_menu_append(camera, "Camera _View", "win.camera-view");
     g_menu_append(camera, "Set Camera _Position", "win.set-camera-position");
-    g_menu_append(camera, "Remove Camera Positio_n", "win.remove-camera-position");
+    g_menu_append(camera, "Remove Camera Positi_on", "win.remove-camera-position");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(camera));
     g_object_unref(camera);
     GMenu *marks = g_menu_new();
@@ -2221,6 +2254,7 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { .name = "move-level-down", .activate = on_move_level_down },
         { .name = "delete-frame", .activate = on_delete_frame },
         { .name = "insert-frame", .activate = on_insert_frame },
+        { .name = "camera-view", .state = "false", .change_state = on_camera_view_changed },
         { .name = "set-camera-position", .activate = on_set_camera_position },
         { .name = "remove-camera-position", .activate = on_remove_camera_position },
         { .name = "mark-first", .activate = on_mark_first },
@@ -2243,6 +2277,7 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { "win.move-level-down", { "<Control>Page_Down", NULL } },
         { "win.delete-frame", { "Delete", "KP_Delete", NULL } },
         { "win.insert-frame", { "Insert", "KP_Insert", NULL } },
+        { "win.camera-view", { "v", NULL } },
         { "win.set-camera-position", { "k", NULL } },
         { "win.remove-camera-position", { "<Shift>k", NULL } },
         { "win.mark-first", { "bracketleft", NULL } },
@@ -2345,7 +2380,9 @@ static void create_window(App *app, GtkApplication *gtk_app)
                                 "frame, marked in the camera column of the sheet, and the camera "
                                 "travels between the frames it is set on (K sets a position "
                                 "without moving it, Shift+K takes it away)\n"
-                                "Press C to switch");
+                                "Press C to switch\n"
+                                "Press V to see only what the camera sees, filling the view, "
+                                "while you play and step through the shot");
     gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), tool_box);
 
     app->canvas = gtk_drawing_area_new();

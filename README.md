@@ -260,14 +260,18 @@ To move the camera, go to a frame and drag inside the frame to move it, or drag 
 to make it smaller or larger, with the opposite corner staying where it is. That sets the
 camera's position on that frame, and marks the frame with a blue diamond in the camera
 column at the right of the exposure sheet. The camera travels in a straight line between
-the frames it has a position on, a blue line down the column showing where, and holds the
-first position on the frames before it and the last on the frames after. So for a slow
+the frames it has a position on, a blue line down the column showing where, easing out of
+each position and into the next: slow to leave, quickest in the middle, slow to arrive. It
+holds the first position on the frames before it and the last on the frames after. So for a slow
 push in, set the camera wide on frame 1 and tight on the ball on frame 26, and the frames
 between follow. A frame with no mark can be given a position by dragging the field there
-too, which bends the move through it.
+too, which bends the move through it; the camera then eases to a stop there and
+sets off again, as it does at every mark, so a mark in the middle of a move changes its
+pace even if the camera was already passing through that spot.
 
 | Do this                          | To                                      |
 | -------------------------------- | --------------------------------------- |
+| `V`, or **Edit** → **Camera View** | Switch to seeing only what the camera sees: its field fills the sheet of paper on the frame the sheet is on, as the shot will look, while you play or step through the frames; the title bar says "camera view". Nothing can be drawn or dragged until you switch back. The light box and the washed-out background are left out |
 | `K`, or **Edit** → **Set Camera Position** | Mark the frame the sheet is on with the camera where it is, without moving it: the way to say "wide on frame 1" when the camera is already there |
 | `Shift`+`K`, or **Edit** → **Remove Camera Position** | Take the mark off the frame, so the camera finds its own way there between the marks either side |
 
