@@ -2716,6 +2716,271 @@ static void test_each_levels_header_has_a_lock_beside_its_eye(void)
     }
 }
 
+/* A horizontal line along y = 0 from x = 0 to x = 100, with a point every 10. */
+static Stroke *add_ruled_line(Shot *shot)
+{
+    Stroke *line = shot_begin_stroke(shot, 0, 0);
+
+    for (int x = 10; x <= 100; x += 10)
+        stroke_add_point(line, x, 0);
+    return line;
+}
+
+static Stroke *stroke_at(const Shot *shot, guint index)
+{
+    return g_ptr_array_index(shot_current_drawing(shot)->strokes, index);
+}
+
+static Point stroke_point(const Stroke *stroke, guint index)
+{
+    return g_array_index(stroke->points, Point, index);
+}
+
+static void test_erase_cuts_a_line_in_two(void)
+{
+    Shot *shot = shot_new();
+    add_ruled_line(shot);
+
+    g_assert_true(shot_begin_erase(shot));
+    g_assert_true(shot_erase(shot, (Point){ 50, 3 }, (Point){ 50, 3 }, 5));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 2);
+
+    const Stroke *left = stroke_at(shot, 0);
+    const Stroke *right = stroke_at(shot, 1);
+
+    g_assert_cmpfloat(stroke_point(left, 0).x, ==, 0);
+    g_assert_cmpfloat(stroke_point(left, left->points->len - 1).x, ==, 46);
+    g_assert_cmpfloat(stroke_point(right, 0).x, ==, 54);
+    g_assert_cmpfloat(stroke_point(right, right->points->len - 1).x, ==, 100);
+    shot_free(shot);
+}
+
+static void test_erase_that_misses_changes_nothing(void)
+{
+    Shot *shot = shot_new();
+    add_ruled_line(shot);
+    guint64 state = shot_edit_state(shot);
+
+    shot_begin_erase(shot);
+    g_assert_false(shot_erase(shot, (Point){ 50, 30 }, (Point){ 60, 30 }, 5));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 1);
+    g_assert_cmpuint(stroke_at(shot, 0)->points->len, ==, 11);
+    g_assert_cmpuint(shot_edit_state(shot), ==, state);
+    shot_free(shot);
+}
+
+static void test_erase_takes_off_the_end_of_a_line(void)
+{
+    Shot *shot = shot_new();
+    add_ruled_line(shot);
+
+    shot_begin_erase(shot);
+    g_assert_true(shot_erase(shot, (Point){ 100, 0 }, (Point){ 100, 0 }, 25));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 1);
+
+    const Stroke *line = stroke_at(shot, 0);
+
+    g_assert_cmpfloat(stroke_point(line, line->points->len - 1).x, ==, 75);
+    shot_free(shot);
+}
+
+static void test_erase_cuts_where_the_eraser_edge_crosses_between_points(void)
+{
+    Shot *shot = shot_new();
+    Stroke *line = shot_begin_stroke(shot, 0, 0);
+
+    stroke_add_point(line, 100, 0); /* no point near the middle to hit */
+    shot_begin_erase(shot);
+    g_assert_true(shot_erase(shot, (Point){ 50, 0 }, (Point){ 50, 0 }, 10));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 2);
+    g_assert_cmpfloat(stroke_point(stroke_at(shot, 0), 1).x, ==, 40);
+    g_assert_cmpfloat(stroke_point(stroke_at(shot, 1), 0).x, ==, 60);
+    shot_free(shot);
+}
+
+static void test_erase_rubs_out_a_whole_line_and_a_dot(void)
+{
+    Shot *shot = shot_new();
+    Stroke *small = shot_begin_stroke(shot, 0, 0);
+    stroke_add_point(small, 4, 0);
+    shot_begin_stroke(shot, 200, 200); /* a dot far away */
+    shot_begin_stroke(shot, 2, 2);     /* a dot under the eraser */
+
+    shot_begin_erase(shot);
+    g_assert_true(shot_erase(shot, (Point){ 2, 0 }, (Point){ 2, 0 }, 10));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 1);
+    g_assert_cmpfloat(stroke_point(stroke_at(shot, 0), 0).x, ==, 200);
+    shot_free(shot);
+}
+
+static void test_erase_follows_the_drag_between_events(void)
+{
+    Shot *shot = shot_new();
+    Stroke *line = shot_begin_stroke(shot, 50, -20);
+
+    stroke_add_point(line, 50, 20); /* crosses y = 0 at x = 50 */
+    shot_begin_erase(shot);
+    g_assert_false(shot_erase(shot, (Point){ 0, 0 }, (Point){ 30, 0 }, 5));
+    g_assert_true(shot_erase(shot, (Point){ 30, 0 }, (Point){ 70, 0 }, 5));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 2);
+    shot_free(shot);
+}
+
+static void test_erase_leaves_other_lines_and_keeps_their_order(void)
+{
+    Shot *shot = shot_new();
+    Stroke *first = shot_begin_stroke(shot, 0, 100);
+    stroke_add_point(first, 10, 100);
+    add_ruled_line(shot);
+    Stroke *last = shot_begin_stroke(shot, 0, 200);
+    stroke_add_point(last, 10, 200);
+
+    shot_begin_erase(shot);
+    shot_erase(shot, (Point){ 50, 0 }, (Point){ 50, 0 }, 5);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 4);
+    g_assert_true(stroke_at(shot, 0) == first);
+    g_assert_true(stroke_at(shot, 3) == last);
+    g_assert_cmpfloat(stroke_point(stroke_at(shot, 1), 0).x, ==, 0);
+    g_assert_cmpfloat(stroke_point(stroke_at(shot, 2), 0).x, ==, 55);
+    shot_free(shot);
+}
+
+static void test_a_drag_of_the_eraser_is_one_undo(void)
+{
+    Shot *shot = shot_new();
+    add_ruled_line(shot);
+    guint64 before = shot_edit_state(shot);
+
+    shot_begin_erase(shot);
+    shot_erase(shot, (Point){ 20, 0 }, (Point){ 20, 0 }, 5);
+    shot_erase(shot, (Point){ 20, 0 }, (Point){ 60, 0 }, 5);
+    shot_erase(shot, (Point){ 60, 0 }, (Point){ 80, 0 }, 5);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 2);
+    g_assert_cmpuint(shot_edit_state(shot), !=, before);
+
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 1);
+    g_assert_cmpuint(stroke_at(shot, 0)->points->len, ==, 11);
+    g_assert_cmpfloat(stroke_point(stroke_at(shot, 0), 9).x, ==, 90);
+    g_assert_cmpuint(shot_edit_state(shot), ==, before);
+
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 2);
+    g_assert_true(shot_undo(shot));
+    shot_free(shot);
+}
+
+static void test_each_drag_of_the_eraser_is_its_own_undo(void)
+{
+    Shot *shot = shot_new();
+    add_ruled_line(shot);
+
+    shot_begin_erase(shot);
+    shot_erase(shot, (Point){ 20, 0 }, (Point){ 20, 0 }, 5);
+    shot_begin_erase(shot);
+    shot_erase(shot, (Point){ 70, 0 }, (Point){ 70, 0 }, 5);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 3);
+
+    shot_undo(shot);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 2);
+    shot_undo(shot);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 1);
+    g_assert_cmpuint(stroke_at(shot, 0)->points->len, ==, 11);
+    shot_free(shot);
+}
+
+static void test_erasing_after_undo_starts_a_new_edit(void)
+{
+    Shot *shot = shot_new();
+    add_ruled_line(shot);
+
+    shot_begin_erase(shot);
+    shot_erase(shot, (Point){ 20, 0 }, (Point){ 20, 0 }, 5);
+    shot_undo(shot);
+    g_assert_true(shot_erase(shot, (Point){ 70, 0 }, (Point){ 70, 0 }, 5));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 2);
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 1);
+    shot_free(shot);
+}
+
+static void test_erase_undoes_in_order_with_strokes(void)
+{
+    Shot *shot = shot_new();
+
+    add_ruled_line(shot);
+    shot_begin_erase(shot);
+    shot_erase(shot, (Point){ 50, 0 }, (Point){ 50, 0 }, 5);
+    shot_begin_stroke(shot, 5, 5);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 3);
+
+    shot_undo(shot);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 2);
+    shot_undo(shot);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 1);
+    shot_undo(shot);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 0);
+    shot_redo(shot);
+    shot_redo(shot);
+    shot_redo(shot);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 3);
+    shot_free(shot);
+}
+
+static void test_erase_only_touches_the_drawing_it_is_on(void)
+{
+    Shot *shot = shot_new();
+
+    add_ruled_line(shot);
+    shot_add_drawing(shot);
+    add_ruled_line(shot);
+    shot_go_to(shot, 0);
+    shot_begin_erase(shot);
+    shot_erase(shot, (Point){ 50, 0 }, (Point){ 50, 0 }, 5);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 2);
+    g_assert_cmpuint(stroke_count(shot, 1), ==, 1);
+    g_assert_cmpuint(((Stroke *)g_ptr_array_index(((Drawing *)g_ptr_array_index(shot->drawings, 1))->strokes, 0))->points->len, ==, 11);
+
+    shot_undo(shot);
+    g_assert_cmpuint(shot->current, ==, 0);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 1);
+    shot_free(shot);
+}
+
+static void test_erase_only_touches_the_level_it_is_on(void)
+{
+    Shot *shot = shot_new();
+
+    add_ruled_line(shot);
+    shot_add_level(shot);
+    add_ruled_line(shot);
+    shot_select_level(shot, 0);
+    shot_begin_erase(shot);
+    shot_erase(shot, (Point){ 50, 0 }, (Point){ 50, 0 }, 5);
+    g_assert_cmpuint(shot_current_drawing(shot)->strokes->len, ==, 2);
+    shot_select_level(shot, 1);
+    g_assert_cmpuint(shot_current_drawing(shot)->strokes->len, ==, 1);
+
+    shot_undo(shot);
+    g_assert_cmpuint(shot->level, ==, 0);
+    g_assert_cmpuint(shot_current_drawing(shot)->strokes->len, ==, 1);
+    shot_free(shot);
+}
+
+static void test_a_locked_level_cannot_be_erased(void)
+{
+    Shot *shot = shot_new();
+
+    add_ruled_line(shot);
+    shot_set_level_locked(shot, 0, TRUE);
+    g_assert_false(shot_begin_erase(shot));
+    g_assert_false(shot_erase(shot, (Point){ 50, 0 }, (Point){ 50, 0 }, 5));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 1);
+    g_assert_cmpuint(stroke_at(shot, 0)->points->len, ==, 11);
+    shot_free(shot);
+}
+
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -2832,6 +3097,21 @@ int main(int argc, char **argv)
     g_test_add_func("/locked/undo-order", test_undoing_past_a_lock_unlocks_before_it_changes_the_level);
     g_test_add_func("/locked/delete-and-back", test_a_locked_level_stays_locked_when_deleted_and_brought_back);
     g_test_add_func("/locked/header", test_each_levels_header_has_a_lock_beside_its_eye);
+
+    g_test_add_func("/erase/cuts-in-two", test_erase_cuts_a_line_in_two);
+    g_test_add_func("/erase/miss", test_erase_that_misses_changes_nothing);
+    g_test_add_func("/erase/end-of-line", test_erase_takes_off_the_end_of_a_line);
+    g_test_add_func("/erase/between-points", test_erase_cuts_where_the_eraser_edge_crosses_between_points);
+    g_test_add_func("/erase/whole-line", test_erase_rubs_out_a_whole_line_and_a_dot);
+    g_test_add_func("/erase/drag", test_erase_follows_the_drag_between_events);
+    g_test_add_func("/erase/order", test_erase_leaves_other_lines_and_keeps_their_order);
+    g_test_add_func("/erase/one-undo-per-drag", test_a_drag_of_the_eraser_is_one_undo);
+    g_test_add_func("/erase/undo-per-drag", test_each_drag_of_the_eraser_is_its_own_undo);
+    g_test_add_func("/erase/after-undo", test_erasing_after_undo_starts_a_new_edit);
+    g_test_add_func("/erase/undo-order", test_erase_undoes_in_order_with_strokes);
+    g_test_add_func("/erase/this-drawing", test_erase_only_touches_the_drawing_it_is_on);
+    g_test_add_func("/erase/this-level", test_erase_only_touches_the_level_it_is_on);
+    g_test_add_func("/erase/locked", test_a_locked_level_cannot_be_erased);
 
     return g_test_run();
 }

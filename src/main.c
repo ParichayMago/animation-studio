@@ -6,6 +6,11 @@
 #include "strip.h"
 #include "xsheet.h"
 
+typedef enum {
+    TOOL_PENCIL,
+    TOOL_ERASER,
+} Tool;
+
 typedef struct {
     Shot *shot;
     char *path;        /* where the shot is saved, or NULL if it never has been */
@@ -29,6 +34,15 @@ typedef struct {
     gboolean cache_valid;
 
     Stroke *stroke; /* stroke being drawn, or NULL */
+
+    Tool tool;
+    GtkWidget *pencil_button;
+    GtkWidget *eraser_button;
+    gboolean erasing;       /* the eraser is being dragged with the button down */
+    Point erase_last;       /* where it was last, in paper units */
+    gboolean pointer_over;  /* the pointer is over the canvas, at pointer_x, pointer_y */
+    double pointer_x;
+    double pointer_y;
 
     /* The picture under the levels, read from the shot's background path. The
      * path it was read from is kept to tell when the shot's has changed; if the
@@ -77,6 +91,14 @@ static void set_action_enabled(App *app, const char *name, gboolean enabled)
 static void beep(App *app)
 {
     gdk_display_beep(gtk_widget_get_display(app->window));
+}
+
+/* Anything in the middle of being dragged on the paper stops, so later movement
+ * doesn't change a drawing that has since been saved, undone or left. */
+static void end_drag(App *app)
+{
+    app->stroke = NULL;
+    app->erasing = FALSE;
 }
 
 static void update_frame_actions(App *app)
@@ -229,7 +251,7 @@ static void refresh_background(App *app, gboolean force)
 static void show_current_drawing(App *app)
 {
     refresh_background(app, FALSE);
-    app->stroke = NULL;
+    end_drag(app);
     app->entry_len = 0;
     app->cache_valid = FALSE;
     update_title(app);
@@ -292,7 +314,7 @@ static void start_playback(App *app)
 
     if (app->playing || !shot_play_range(app->shot, &first, &last))
         return;
-    app->stroke = NULL;
+    end_drag(app);
     app->entry_len = 0;
     app->playing = TRUE;
     app->play_start = -1;
@@ -351,7 +373,28 @@ static gboolean on_canvas_draw(GtkWidget *widget, cairo_t *cr, gpointer user_dat
     ensure_cache(app);
     cairo_set_source_surface(cr, app->sheet_cache, 0, 0);
     cairo_paint(cr);
+    if (app->tool == TOOL_ERASER && app->pointer_over && !app->playing) {
+        PaperRect rect = canvas_paper_rect(app);
+        double radius = ERASER_RADIUS * rect.scale;
+
+        cairo_arc(cr, app->pointer_x, app->pointer_y, radius, 0, 2 * G_PI);
+        cairo_set_line_width(cr, 3);
+        cairo_set_source_rgba(cr, 1, 1, 1, 0.9);
+        cairo_stroke_preserve(cr);
+        cairo_set_line_width(cr, 1);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0.9);
+        cairo_stroke(cr);
+    }
     return TRUE;
+}
+
+static void queue_eraser_ring(App *app)
+{
+    PaperRect rect = canvas_paper_rect(app);
+    int pad = (int)(ERASER_RADIUS * rect.scale) + 4;
+
+    gtk_widget_queue_draw_area(app->canvas, (int)app->pointer_x - pad, (int)app->pointer_y - pad,
+                               2 * pad, 2 * pad);
 }
 
 static void on_canvas_size_allocate(GtkWidget *widget, GdkRectangle *allocation,
@@ -403,6 +446,18 @@ static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
         return TRUE;
     }
 
+    if (app->tool == TOOL_ERASER) {
+        shot_begin_erase(app->shot);
+        app->erasing = TRUE;
+        app->erase_last = (Point){ px, py };
+        if (shot_erase(app->shot, app->erase_last, app->erase_last, ERASER_RADIUS)) {
+            app->cache_valid = FALSE;
+            update_title(app);
+            gtk_widget_queue_draw(widget);
+        }
+        return TRUE;
+    }
+
     app->stroke = shot_begin_stroke(app->shot, px, py);
     update_title(app);
 
@@ -424,6 +479,26 @@ static gboolean on_canvas_motion(GtkWidget *widget, GdkEventMotion *event,
     App *app = user_data;
     Point from, to;
 
+    if (app->tool == TOOL_ERASER) {
+        if (app->pointer_over)
+            queue_eraser_ring(app);
+        app->pointer_over = TRUE;
+        app->pointer_x = event->x;
+        app->pointer_y = event->y;
+        queue_eraser_ring(app);
+    }
+    if (app->erasing && (event->state & GDK_BUTTON1_MASK)) {
+        PaperRect rect = canvas_paper_rect(app);
+
+        area_to_paper(&rect, event->x, event->y, &to.x, &to.y);
+        if (shot_erase(app->shot, app->erase_last, to, ERASER_RADIUS)) {
+            app->cache_valid = FALSE;
+            update_title(app);
+            gtk_widget_queue_draw(widget);
+        }
+        app->erase_last = to;
+        return TRUE;
+    }
     if (app->stroke == NULL || !(event->state & GDK_BUTTON1_MASK))
         return FALSE;
 
@@ -456,15 +531,31 @@ static gboolean on_canvas_button_release(GtkWidget *widget, GdkEventButton *even
 
     if (event->button != GDK_BUTTON_PRIMARY)
         return FALSE;
-    if (app->stroke != NULL) {
+    if (app->stroke != NULL || app->erasing) {
         /* The thumbnail catches up when the stroke is finished rather than on
          * every movement, which would redraw the whole drawing each time. */
         PaperRect thumb = strip_thumb_rect(app->shot->current);
         gtk_widget_queue_draw_area(app->strip, 0, (int)thumb.y - STRIP_GAP, STRIP_WIDTH,
                                    (int)thumb.height + 2 * STRIP_GAP);
     }
-    app->stroke = NULL;
+    end_drag(app);
     return TRUE;
+}
+
+static gboolean on_canvas_crossing(GtkWidget *widget, GdkEventCrossing *event,
+                                   gpointer user_data)
+{
+    App *app = user_data;
+    (void)widget;
+
+    if (app->tool == TOOL_ERASER && app->pointer_over)
+        queue_eraser_ring(app);
+    app->pointer_over = event->type == GDK_ENTER_NOTIFY;
+    app->pointer_x = event->x;
+    app->pointer_y = event->y;
+    if (app->tool == TOOL_ERASER)
+        queue_eraser_ring(app);
+    return FALSE;
 }
 
 static void draw_strip_number(GtkWidget *widget, cairo_t *cr, guint index, gboolean current,
@@ -1237,7 +1328,7 @@ static gboolean save_to(App *app, const char *path)
     app->saved_state = shot_edit_state(app->shot);
     /* Points dragged after this would change the saved stroke without a new
      * edit, so the shot would look saved when it isn't. End the stroke here. */
-    app->stroke = NULL;
+    end_drag(app);
     update_title(app);
     return TRUE;
 }
@@ -1503,6 +1594,36 @@ static void on_step_toggled(GtkToggleButton *button, gpointer user_data)
         gtk_widget_queue_draw(app->xsheet);
 }
 
+static void set_tool(App *app, Tool tool)
+{
+    if (tool == app->tool)
+        return;
+    app->tool = tool;
+    end_drag(app);
+    GdkWindow *window = gtk_widget_get_window(app->canvas);
+
+    if (window != NULL) {
+        GdkCursor *cursor = tool == TOOL_ERASER
+                                ? gdk_cursor_new_from_name(gtk_widget_get_display(app->canvas),
+                                                           "crosshair")
+                                : NULL;
+
+        gdk_window_set_cursor(window, cursor);
+        if (cursor != NULL)
+            g_object_unref(cursor);
+    }
+    gtk_widget_queue_draw(app->canvas);
+}
+
+static void on_tool_toggled(GtkToggleButton *button, gpointer user_data)
+{
+    App *app = user_data;
+
+    if (gtk_toggle_button_get_active(button))
+        set_tool(app, button == GTK_TOGGLE_BUTTON(app->eraser_button) ? TOOL_ERASER
+                                                                     : TOOL_PENCIL);
+}
+
 static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
                                     gpointer user_data)
 {
@@ -1618,6 +1739,13 @@ static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
     case GDK_KEY_T:
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->step == 2 ? app->ones_button
                                                                       : app->twos_button),
+                                     TRUE);
+        return TRUE;
+    case GDK_KEY_e:
+    case GDK_KEY_E:
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->tool == TOOL_ERASER
+                                                           ? app->pencil_button
+                                                           : app->eraser_button),
                                      TRUE);
         return TRUE;
     case GDK_KEY_b:
@@ -1761,10 +1889,35 @@ static void create_window(App *app, GtkApplication *gtk_app)
         GTK_TOGGLE_BUTTON(app->step == 2 ? app->twos_button : app->ones_button), TRUE);
     gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), step_box);
 
+    /* Pencil or eraser, for the left mouse button on the paper. */
+    app->pencil_button = gtk_radio_button_new_with_label(NULL, "Pencil");
+    app->eraser_button = gtk_radio_button_new_with_label_from_widget(
+        GTK_RADIO_BUTTON(app->pencil_button), "Eraser");
+    GtkWidget *tool_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(tool_box), "linked");
+    GtkWidget *tool_buttons[] = { app->pencil_button, app->eraser_button };
+    for (gsize i = 0; i < G_N_ELEMENTS(tool_buttons); i++) {
+        gtk_toggle_button_set_mode(GTK_TOGGLE_BUTTON(tool_buttons[i]), FALSE);
+        gtk_widget_set_can_focus(tool_buttons[i], FALSE);
+        gtk_box_pack_start(GTK_BOX(tool_box), tool_buttons[i], FALSE, FALSE, 0);
+    }
+    gtk_toggle_button_set_active(
+        GTK_TOGGLE_BUTTON(app->tool == TOOL_ERASER ? app->eraser_button : app->pencil_button),
+        TRUE);
+    for (gsize i = 0; i < G_N_ELEMENTS(tool_buttons); i++)
+        g_signal_connect(tool_buttons[i], "toggled", G_CALLBACK(on_tool_toggled), app);
+    gtk_widget_set_tooltip_text(tool_box,
+                                "Pencil draws lines; eraser rubs out parts of the lines on "
+                                "this drawing, and only this drawing\nPress E to switch");
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), tool_box);
+
     app->canvas = gtk_drawing_area_new();
     gtk_widget_set_size_request(app->canvas, 320, 240);
     gtk_widget_add_events(app->canvas, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
-                                           GDK_BUTTON1_MOTION_MASK);
+                                           GDK_BUTTON1_MOTION_MASK | GDK_POINTER_MOTION_MASK |
+                                           GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+    g_signal_connect(app->canvas, "enter-notify-event", G_CALLBACK(on_canvas_crossing), app);
+    g_signal_connect(app->canvas, "leave-notify-event", G_CALLBACK(on_canvas_crossing), app);
     g_signal_connect(app->canvas, "draw", G_CALLBACK(on_canvas_draw), app);
     g_signal_connect(app->canvas, "size-allocate", G_CALLBACK(on_canvas_size_allocate), app);
     g_signal_connect(app->canvas, "realize", G_CALLBACK(on_canvas_realize), app);

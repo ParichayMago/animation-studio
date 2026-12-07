@@ -86,6 +86,11 @@ typedef struct {
     GArray *undo_stack; /* of Edit (private to shot.c) */
     GArray *redo_stack; /* most recently undone last */
     guint64 last_edit_id;
+
+    /* The erase edit a drag of the eraser is adding to, and the drawing it is
+     * on; see shot_begin_erase. Private to shot.c. */
+    guint64 erase_id;
+    const Drawing *erase_drawing;
 } Shot;
 
 Shot *shot_new(void);
@@ -134,7 +139,7 @@ gboolean shot_set_level_hidden(Shot *shot, guint level, gboolean hidden);
 gboolean shot_set_level_locked(Shot *shot, guint level, gboolean locked);
 
 /* Whether the selected level is locked, so that the edits below to its drawings
- * and column (shot_begin_stroke, shot_add_drawing, shot_delete_drawing,
+ * and column (shot_begin_stroke, shot_begin_erase, shot_add_drawing, shot_delete_drawing,
  * shot_set_frame_drawing, shot_shoot_drawing, shot_hold_more, shot_hold_less,
  * shot_delete_frame, shot_insert_frame) and shot_delete_level do nothing. */
 gboolean shot_is_locked(const Shot *shot);
@@ -236,6 +241,22 @@ void shot_reset_view(Shot *shot);
  * stroke later are undone with it. Returns NULL, doing nothing, if the level is
  * locked. */
 Stroke *shot_begin_stroke(Shot *shot, double x, double y);
+
+/* How far the eraser reaches from where it is, in paper units. */
+#define ERASER_RADIUS 24.0
+
+/* The eraser rubs out parts of lines on the current drawing, and nothing on any
+ * other drawing or level. Dragging it is one undo: call shot_begin_erase when
+ * the mouse goes down, then shot_erase for each stretch it moves (from and to
+ * the same point for a dab). Every point of a line within radius of the line
+ * from..to is removed, and a line it cuts through becomes two lines. A line
+ * wholly rubbed out is removed.
+ *
+ * shot_begin_erase returns FALSE, doing nothing, if the level is locked. shot_erase
+ * returns TRUE if it changed the drawing, and FALSE if it touched nothing, which
+ * records no edit, or if the level is locked. */
+gboolean shot_begin_erase(Shot *shot);
+gboolean shot_erase(Shot *shot, Point from, Point to, double radius);
 
 gboolean shot_can_undo(const Shot *shot);
 gboolean shot_can_redo(const Shot *shot);

@@ -18,7 +18,8 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 
 | Do this                          | To                                      |
 | -------------------------------- | --------------------------------------- |
-| Drag with the left mouse button  | Draw in pencil on the sheet             |
+| Drag with the left mouse button  | Draw in pencil on the sheet, or rub out lines with the eraser |
+| **Pencil** / **Eraser** in the title bar, or `E` | Switch between drawing and erasing |
 | Click **Add Drawing**            | Add a blank drawing after this one      |
 | Click **Add Level**, or **Edit** → **Add Level** | Add a level above this one, with its own drawings and its own column on the sheet |
 | Click a level's name above the sheet, or a cell in its column; `Page Up` / `Page Down` | Pick the level above / below to draw on |
@@ -46,7 +47,7 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | **File** menu, or `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` | New, Open, Save, Save As |
 | `Ctrl+Q`                         | Quit                                    |
 | `Ctrl+Delete`, or **Edit** → **Delete Drawing** | Delete the drawing you are on, and its frames |
-| **Edit** menu, or `Ctrl+Z`       | Undo the last stroke, added or deleted drawing, or change to the sheet |
+| **Edit** menu, or `Ctrl+Z`       | Undo the last stroke, erasing, added or deleted drawing, or change to the sheet |
 | `Ctrl+Shift+Z` or `Ctrl+Y`       | Redo what you just undid                |
 
 The light box starts on: the drawings either side of the one you are on show
@@ -113,6 +114,13 @@ showing.
 Deleting a drawing (`Ctrl+Delete`) takes you to the one after it, or the one before if it was
 the last, and takes its frames off the sheet; undo puts them back where they were. A shot always keeps at least one drawing, so the only one left can't
 be deleted.
+
+The eraser, once picked with **Eraser** or `E`, shows as a ring on the paper. Drag it
+over a line to rub out the part under the ring; a line it cuts through becomes two, and
+a line rubbed out entirely is gone. It works only on the drawing you are on, in the level
+you are on: other drawings and levels are left alone, and the light box and the
+background can't be rubbed out. A hidden or locked level can't be erased on, as with the
+pencil, and beeps. One drag is one undo. `E` again goes back to the pencil.
 
 Undo and redo take you to the drawing they change, so you can see what went
 away or came back. Undo goes back as far as when the shot was opened; drawing

@@ -1,5 +1,6 @@
 #include "shot.h"
 
+#include <math.h>
 #include <string.h>
 
 typedef enum {
@@ -14,6 +15,7 @@ typedef enum {
     EDIT_SET_BACKGROUND,
     EDIT_SET_LEVEL_HIDDEN,
     EDIT_SET_LEVEL_LOCKED,
+    EDIT_ERASE,
 } EditKind;
 
 /* Edits to the shot as a whole rather than to the selected level. */
@@ -32,7 +34,8 @@ typedef struct {
     guint64 id;
     /* The stroke, drawing or level that is out of the shot while it is in this
      * state: what undo took away for an add, what the delete took away for a
-     * delete. Owned, and freed if the edit is dropped from history. */
+     * delete. For EDIT_ERASE, the drawing's strokes (a GPtrArray) as they are not
+     * in the drawing right now, swapped in and out by undo and redo. Owned, and freed if the edit is dropped from history. */
     gpointer removed;
     /* For adding or deleting a drawing: the frames it is on, in order, as a
      * GArray of guint. Owned. */
@@ -100,6 +103,8 @@ static void edit_clear(gpointer data)
         return;
     if (edit->kind == EDIT_ADD_STROKE)
         stroke_free(edit->removed);
+    else if (edit->kind == EDIT_ERASE)
+        g_ptr_array_free(edit->removed, TRUE);
     else if (edit->kind == EDIT_ADD_LEVEL || edit->kind == EDIT_DELETE_LEVEL)
         level_free(edit->removed);
     else if (edit->kind == EDIT_SET_BACKGROUND)
@@ -747,6 +752,254 @@ Stroke *shot_begin_stroke(Shot *shot, double x, double y)
     return stroke;
 }
 
+/* The eraser is a disc of the given radius dragged from c to d: a capsule. */
+typedef struct {
+    Point c;
+    Point d;
+    double radius;
+    double length; /* of c to d */
+    Point along;   /* unit vector from c to d, when length > 0 */
+} Eraser;
+
+static double dot(Point a, Point b)
+{
+    return a.x * b.x + a.y * b.y;
+}
+
+static Point minus(Point a, Point b)
+{
+    return (Point){ a.x - b.x, a.y - b.y };
+}
+
+static Point lerp(Point a, Point b, double t)
+{
+    return (Point){ a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t };
+}
+
+static Eraser eraser_new(Point c, Point d, double radius)
+{
+    Eraser e = { .c = c, .d = d, .radius = radius };
+    Point delta = minus(d, c);
+
+    e.length = sqrt(dot(delta, delta));
+    if (e.length > 0)
+        e.along = (Point){ delta.x / e.length, delta.y / e.length };
+    return e;
+}
+
+static gboolean eraser_covers(const Eraser *e, Point p)
+{
+    Point rel = minus(p, e->c);
+    double s = e->length > 0 ? CLAMP(dot(rel, e->along), 0, e->length) : 0;
+    Point nearest = { e->along.x * s, e->along.y * s };
+    Point off = minus(rel, nearest);
+
+    return dot(off, off) <= e->radius * e->radius;
+}
+
+/* Narrows the span of t to where f0 + f1 * t is between lo and hi. */
+static gboolean clip_linear(double f0, double f1, double lo, double hi, double *t0, double *t1)
+{
+    if (fabs(f1) < 1e-12)
+        return f0 >= lo && f0 <= hi;
+    double ta = (lo - f0) / f1;
+    double tb = (hi - f0) / f1;
+
+    *t0 = MAX(*t0, MIN(ta, tb));
+    *t1 = MIN(*t1, MAX(ta, tb));
+    return *t0 <= *t1;
+}
+
+/* Where the segment a to b is within the eraser, as a span of t from 0 (at a)
+ * to 1 (at b). The capsule is convex, so the span is one stretch: the union of
+ * what lies in the rectangle along c to d and in the discs at either end. */
+static gboolean eraser_span(const Eraser *e, Point a, Point b, double *from, double *to)
+{
+    Point ab = minus(b, a);
+    gboolean found = FALSE;
+
+    if (e->length > 0) {
+        Point rel = minus(a, e->c);
+        Point across = { -e->along.y, e->along.x };
+        double t0 = 0, t1 = 1;
+
+        if (clip_linear(dot(rel, e->along), dot(ab, e->along), 0, e->length, &t0, &t1) &&
+            clip_linear(dot(rel, across), dot(ab, across), -e->radius, e->radius, &t0, &t1)) {
+            *from = t0;
+            *to = t1;
+            found = TRUE;
+        }
+    }
+    for (int end = 0; end < (e->length > 0 ? 2 : 1); end++) {
+        Point rel = minus(a, end == 0 ? e->c : e->d);
+        double qa = dot(ab, ab);
+        double qb = dot(rel, ab);
+        double qc = dot(rel, rel) - e->radius * e->radius;
+        double disc = qb * qb - qa * qc;
+
+        if (qa < 1e-12 || disc < 0)
+            continue;
+        double root = sqrt(disc);
+        double t0 = MAX((-qb - root) / qa, 0);
+        double t1 = MIN((-qb + root) / qa, 1);
+
+        if (t0 > t1)
+            continue;
+        *from = found ? MIN(*from, t0) : t0;
+        *to = found ? MAX(*to, t1) : t1;
+        found = TRUE;
+    }
+    return found;
+}
+
+static gboolean stroke_touched(const Stroke *stroke, const Eraser *e)
+{
+    for (guint i = 0; i < stroke->points->len; i++) {
+        Point a = g_array_index(stroke->points, Point, i);
+        double t0, t1;
+
+        if (eraser_covers(e, a))
+            return TRUE;
+        if (i + 1 < stroke->points->len &&
+            eraser_span(e, a, g_array_index(stroke->points, Point, i + 1), &t0, &t1))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static void add_piece(GPtrArray *pieces, GArray **points)
+{
+    if ((*points)->len < 2) {
+        g_array_free(*points, TRUE);
+    } else {
+        Stroke *piece = g_new0(Stroke, 1);
+
+        piece->points = *points;
+        g_ptr_array_add(pieces, piece);
+    }
+    *points = NULL;
+}
+
+static GArray *new_piece(Point first)
+{
+    GArray *points = g_array_new(FALSE, FALSE, sizeof(Point));
+
+    g_array_append_val(points, first);
+    return points;
+}
+
+/* What is left of a stroke the eraser touches: the stretches of line it didn't
+ * rub out, each as a stroke of its own, cut where the eraser's edge crosses the
+ * line. Adds them to pieces; there may be none. */
+static void stroke_erase(const Stroke *stroke, const Eraser *e, GPtrArray *pieces)
+{
+    const GArray *pts = stroke->points;
+    Point first = g_array_index(pts, Point, 0);
+    gboolean a_covered = eraser_covers(e, first);
+    GArray *cur = a_covered ? NULL : new_piece(first);
+
+    for (guint i = 0; i + 1 < pts->len; i++) {
+        Point a = g_array_index(pts, Point, i);
+        Point b = g_array_index(pts, Point, i + 1);
+        gboolean b_covered = eraser_covers(e, b);
+        double t0 = 0, t1 = 1;
+        gboolean cut = eraser_span(e, a, b, &t0, &t1);
+
+        if (a_covered && b_covered) {
+            /* all rubbed out */
+        } else if (a_covered) {
+            cur = new_piece(cut ? lerp(a, b, t1) : b);
+            if (cut)
+                g_array_append_val(cur, b);
+        } else if (b_covered) {
+            if (cut) {
+                Point edge = lerp(a, b, t0);
+                g_array_append_val(cur, edge);
+            }
+            add_piece(pieces, &cur);
+        } else if (cut) {
+            Point in = lerp(a, b, t0);
+            g_array_append_val(cur, in);
+            add_piece(pieces, &cur);
+            cur = new_piece(lerp(a, b, t1));
+            g_array_append_val(cur, b);
+        } else {
+            g_array_append_val(cur, b);
+        }
+        a_covered = b_covered;
+    }
+    if (cur != NULL)
+        add_piece(pieces, &cur);
+}
+
+static Stroke *stroke_copy(const Stroke *stroke)
+{
+    Stroke *copy = g_new0(Stroke, 1);
+
+    copy->points = g_array_sized_new(FALSE, FALSE, sizeof(Point), stroke->points->len);
+    g_array_append_vals(copy->points, stroke->points->data, stroke->points->len);
+    return copy;
+}
+
+gboolean shot_begin_erase(Shot *shot)
+{
+    if (shot_is_locked(shot))
+        return FALSE;
+    shot->erase_id = 0;
+    return TRUE;
+}
+
+gboolean shot_erase(Shot *shot, Point from, Point to, double radius)
+{
+    if (shot_is_locked(shot))
+        return FALSE;
+    Drawing *drawing = shot_current_drawing(shot);
+    Eraser e = eraser_new(from, to, radius);
+    gboolean touched = FALSE;
+
+    for (guint i = 0; i < drawing->strokes->len && !touched; i++)
+        touched = stroke_touched(g_ptr_array_index(drawing->strokes, i), &e);
+    if (!touched)
+        return FALSE;
+
+    gboolean continues = shot->undo_stack->len > 0 && shot->erase_id != 0 &&
+                         shot_edit_state(shot) == shot->erase_id &&
+                         shot->erase_drawing == drawing;
+
+    if (!continues) {
+        GPtrArray *before = g_ptr_array_new_with_free_func(stroke_free);
+
+        for (guint i = 0; i < drawing->strokes->len; i++)
+            g_ptr_array_add(before, stroke_copy(g_ptr_array_index(drawing->strokes, i)));
+        record_edit(shot, (Edit){ .kind = EDIT_ERASE, .drawing = shot->current,
+                                  .removed = before });
+        shot->erase_id = shot->last_edit_id;
+        shot->erase_drawing = drawing;
+    }
+
+    GPtrArray *after = g_ptr_array_new_with_free_func(stroke_free);
+
+    for (guint i = 0; i < drawing->strokes->len; i++) {
+        Stroke *stroke = g_ptr_array_index(drawing->strokes, i);
+
+        if (stroke_touched(stroke, &e)) {
+            GPtrArray *pieces = g_ptr_array_new();
+
+            stroke_erase(stroke, &e, pieces);
+            for (guint p = 0; p < pieces->len; p++)
+                g_ptr_array_add(after, g_ptr_array_index(pieces, p));
+            g_ptr_array_free(pieces, TRUE);
+            stroke_free(stroke);
+        } else {
+            g_ptr_array_add(after, stroke);
+        }
+    }
+    g_ptr_array_set_free_func(drawing->strokes, NULL);
+    g_ptr_array_free(drawing->strokes, TRUE);
+    drawing->strokes = after;
+    return TRUE;
+}
+
 gboolean shot_can_undo(const Shot *shot)
 {
     return shot->undo_stack->len > 0;
@@ -800,6 +1053,19 @@ static void swap_background(Shot *shot, Edit *edit)
     edit->removed = shown;
 }
 
+/* Undoing or redoing an erase makes that drawing current, with the strokes it
+ * had on the other side of the edit. */
+static void swap_strokes(Shot *shot, Edit *edit)
+{
+    Drawing *drawing = g_ptr_array_index(shot->drawings, edit->drawing);
+    GPtrArray *shown = drawing->strokes;
+
+    drawing->strokes = edit->removed;
+    edit->removed = shown;
+    shot->current = edit->drawing;
+    follow_current(shot);
+}
+
 static void flip_flag(Shot *shot, const Edit *edit)
 {
     Level *level = g_ptr_array_index(shot->levels, edit->level);
@@ -828,6 +1094,9 @@ static gboolean undo_one(Shot *shot)
         follow_current(shot);
         break;
     }
+    case EDIT_ERASE:
+        swap_strokes(shot, &edit);
+        break;
     case EDIT_ADD_DRAWING:
         remove_frames(shot, edit.drawing_frames);
         edit.removed = g_ptr_array_steal_index(shot->drawings, edit.drawing);
@@ -893,6 +1162,9 @@ static void redo_one(Shot *shot)
         follow_current(shot);
         break;
     }
+    case EDIT_ERASE:
+        swap_strokes(shot, &edit);
+        break;
     case EDIT_ADD_DRAWING:
         g_ptr_array_insert(shot->drawings, (gint)edit.drawing, edit.removed);
         insert_frames(shot, edit.drawing_frames, edit.removed);
