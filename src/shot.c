@@ -42,8 +42,8 @@ typedef struct {
     guint drawing; /* index of the drawing added or deleted, or given the stroke */
     /* For setting or removing a camera position on `frame`: the position the frame
      * gets back when the edit is next undone or redone, each swapping it with the
-     * shot's, as camera if key_present, or none if not. */
-    Camera camera;
+     * shot's, as key if key_present, or none if not. */
+    CameraKey key;
     gboolean key_present;
     guint64 id;
     /* The stroke, drawing or level that is out of the shot while it is in this
@@ -730,26 +730,123 @@ const CameraKey *shot_camera_key_at(const Shot *shot, guint frame)
     return NULL;
 }
 
+guint shot_camera_key_count(const Shot *shot)
+{
+    guint frames = shot_frame_count(shot);
+    guint count = 0;
+
+    while (count < shot->camera_keys->len &&
+           g_array_index(shot->camera_keys, CameraKey, count).frame < frames)
+        count++;
+    return count;
+}
+
+/* How fast one part of the camera's field (the x, the y or the width) is changing
+ * as it goes through key k of the first n, in paper units a frame: none at the
+ * ends of the sequence or at a stop, and at a passing position a speed that keeps it
+ * going the way it was and never makes it overshoot either neighbour (the monotone
+ * cubic interpolation of Fritsch and Butland), or none if it turns round there. */
+static double camera_speed(const Shot *shot, guint n, guint k, double part(const Camera *))
+{
+    const GArray *keys = shot->camera_keys;
+    const CameraKey *key = &g_array_index(keys, CameraKey, k);
+
+    if (k == 0 || k + 1 >= n || !key->passing)
+        return 0;
+    const CameraKey *before = &g_array_index(keys, CameraKey, k - 1);
+    const CameraKey *after = &g_array_index(keys, CameraKey, k + 1);
+    double h_before = key->frame - before->frame;
+    double h_after = after->frame - key->frame;
+    double slope_before = (part(&key->camera) - part(&before->camera)) / h_before;
+    double slope_after = (part(&after->camera) - part(&key->camera)) / h_after;
+
+    if (slope_before * slope_after <= 0)
+        return 0;
+    double w1 = 2 * h_after + h_before;
+    double w2 = h_after + 2 * h_before;
+
+    return (w1 + w2) / (w1 / slope_before + w2 / slope_after);
+}
+
+static double part_x(const Camera *c) { return c->x; }
+static double part_y(const Camera *c) { return c->y; }
+static double part_width(const Camera *c) { return c->width; }
+
+/* One part of the field a fraction t of the way from key k - 1 to key k (of the
+ * first n), along the cubic that leaves the one at its speed and arrives at the
+ * other at its. */
+static double camera_part_between(const Shot *shot, guint n, guint k, double t,
+                                  double part(const Camera *))
+{
+    const CameraKey *from = &g_array_index(shot->camera_keys, CameraKey, k - 1);
+    const CameraKey *to = &g_array_index(shot->camera_keys, CameraKey, k);
+    double frames = to->frame - from->frame;
+    double m0 = camera_speed(shot, n, k - 1, part) * frames;
+    double m1 = camera_speed(shot, n, k, part) * frames;
+    double t2 = t * t;
+    double t3 = t2 * t;
+
+    return (2 * t3 - 3 * t2 + 1) * part(&from->camera) + (t3 - 2 * t2 + t) * m0 +
+           (3 * t2 - 2 * t3) * part(&to->camera) + (t3 - t2) * m1;
+}
+
 Camera shot_camera_at(const Shot *shot, guint frame)
 {
+    guint n = shot_camera_key_count(shot);
     guint after = camera_key_index(shot, frame);
 
-    if (shot->camera_keys->len == 0)
+    if (n == 0)
         return camera_whole_paper();
-    if (after < shot->camera_keys->len &&
-        g_array_index(shot->camera_keys, CameraKey, after).frame == frame)
+    if (after >= n)
+        return g_array_index(shot->camera_keys, CameraKey, n - 1).camera;
+    if (g_array_index(shot->camera_keys, CameraKey, after).frame == frame || after == 0)
         return g_array_index(shot->camera_keys, CameraKey, after).camera;
-    if (after == 0)
-        return g_array_index(shot->camera_keys, CameraKey, 0).camera;
-    if (after == shot->camera_keys->len)
-        return g_array_index(shot->camera_keys, CameraKey, after - 1).camera;
 
     const CameraKey *from = &g_array_index(shot->camera_keys, CameraKey, after - 1);
     const CameraKey *to = &g_array_index(shot->camera_keys, CameraKey, after);
+    double t = (double)(frame - from->frame) / (double)(to->frame - from->frame);
 
-    return camera_between(&from->camera, &to->camera,
-                          camera_ease((double)(frame - from->frame) /
-                                      (double)(to->frame - from->frame)));
+    if (camera_speed(shot, n, after - 1, part_x) == 0 && camera_speed(shot, n, after, part_x) == 0 &&
+        camera_speed(shot, n, after - 1, part_y) == 0 && camera_speed(shot, n, after, part_y) == 0 &&
+        camera_speed(shot, n, after - 1, part_width) == 0 &&
+        camera_speed(shot, n, after, part_width) == 0)
+        return camera_between(&from->camera, &to->camera, camera_ease(t));
+
+    Camera camera = { camera_part_between(shot, n, after, t, part_x),
+                      camera_part_between(shot, n, after, t, part_y),
+                      camera_part_between(shot, n, after, t, part_width) };
+
+    return camera_clamp(camera);
+}
+
+gboolean shot_next_camera_key(const Shot *shot, guint frame, guint *found)
+{
+    guint frames = shot_frame_count(shot);
+
+    for (guint i = 0; i < shot->camera_keys->len; i++) {
+        guint key = g_array_index(shot->camera_keys, CameraKey, i).frame;
+
+        if (key > frame && key < frames) {
+            *found = key;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+gboolean shot_previous_camera_key(const Shot *shot, guint frame, guint *found)
+{
+    guint frames = shot_frame_count(shot);
+
+    for (guint i = shot->camera_keys->len; i > 0; i--) {
+        guint key = g_array_index(shot->camera_keys, CameraKey, i - 1).frame;
+
+        if (key < frame && key < frames) {
+            *found = key;
+            return TRUE;
+        }
+    }
+    return FALSE;
 }
 
 void shot_begin_camera(Shot *shot)
@@ -757,52 +854,61 @@ void shot_begin_camera(Shot *shot)
     shot->camera_id = 0;
 }
 
-/* Gives frame the position camera, or with present FALSE none, and returns
- * whether it had one and what, so the edit can put it back. */
-static gboolean put_camera_key(Shot *shot, guint frame, gboolean present, Camera camera,
-                               Camera *old)
+/* Gives frame the position key (whose frame is ignored), or with present FALSE
+ * none, and returns whether it had one, and what, so the edit can put it back. */
+static gboolean put_camera_key(Shot *shot, guint frame, gboolean present, CameraKey key,
+                               CameraKey *old)
 {
     guint i = camera_key_index(shot, frame);
     gboolean had = i < shot->camera_keys->len &&
                    g_array_index(shot->camera_keys, CameraKey, i).frame == frame;
 
-    *old = had ? g_array_index(shot->camera_keys, CameraKey, i).camera : camera_whole_paper();
-    if (had && present) {
-        g_array_index(shot->camera_keys, CameraKey, i).camera = camera;
-    } else if (had) {
+    *old = (CameraKey){ frame, camera_whole_paper(), FALSE };
+    if (had)
+        *old = g_array_index(shot->camera_keys, CameraKey, i);
+    key.frame = frame;
+    if (had && present)
+        g_array_index(shot->camera_keys, CameraKey, i) = key;
+    else if (had)
         g_array_remove_index(shot->camera_keys, i);
-    } else if (present) {
-        CameraKey key = { frame, camera };
-
+    else if (present)
         g_array_insert_val(shot->camera_keys, i, key);
-    }
     return had;
+}
+
+/* Changes the position on frame to key, as one edit: a new one, or with dragging a
+ * part of the drag's edit if the last one was. Nothing if key is what is there. */
+static gboolean change_camera_key(Shot *shot, guint frame, CameraKey key, gboolean dragging)
+{
+    const CameraKey *had = shot_camera_key_at(shot, frame);
+
+    if (had != NULL && camera_equal(&had->camera, &key.camera) && had->passing == key.passing)
+        return FALSE;
+
+    gboolean continues = dragging && shot->undo_stack->len > 0 && shot->camera_id != 0 &&
+                         shot_edit_state(shot) == shot->camera_id && shot->camera_frame == frame;
+    CameraKey old;
+
+    if (!continues) {
+        record_edit(shot, (Edit){ .kind = EDIT_SET_CAMERA, .frame = frame,
+                                  .key = had != NULL ? *had : (CameraKey){ frame, camera_whole_paper(), FALSE },
+                                  .key_present = had != NULL });
+        shot->camera_id = dragging ? shot->last_edit_id : 0;
+        shot->camera_frame = frame;
+    }
+    put_camera_key(shot, frame, TRUE, key, &old);
+    return TRUE;
 }
 
 static gboolean set_camera(Shot *shot, guint frame, Camera camera, gboolean dragging)
 {
     if (frame >= shot_frame_count(shot))
         return FALSE;
-    camera = camera_clamp(camera);
 
-    const CameraKey *key = shot_camera_key_at(shot, frame);
+    const CameraKey *had = shot_camera_key_at(shot, frame);
+    CameraKey key = { frame, camera_clamp(camera), had != NULL && had->passing };
 
-    if (key != NULL && camera_equal(&key->camera, &camera))
-        return FALSE;
-
-    gboolean continues = dragging && shot->undo_stack->len > 0 && shot->camera_id != 0 &&
-                         shot_edit_state(shot) == shot->camera_id && shot->camera_frame == frame;
-    Camera old;
-
-    if (!continues) {
-        record_edit(shot, (Edit){ .kind = EDIT_SET_CAMERA, .frame = frame,
-                                  .camera = key != NULL ? key->camera : camera_whole_paper(),
-                                  .key_present = key != NULL });
-        shot->camera_id = dragging ? shot->last_edit_id : 0;
-        shot->camera_frame = frame;
-    }
-    put_camera_key(shot, frame, TRUE, camera, &old);
-    return TRUE;
+    return change_camera_key(shot, frame, key, dragging);
 }
 
 gboolean shot_set_camera(Shot *shot, guint frame, Camera camera)
@@ -815,16 +921,28 @@ gboolean shot_drag_camera(Shot *shot, guint frame, Camera camera)
     return set_camera(shot, frame, camera, TRUE);
 }
 
+gboolean shot_set_camera_passing(Shot *shot, guint frame, gboolean passing)
+{
+    if (frame >= shot_frame_count(shot))
+        return FALSE;
+
+    const CameraKey *had = shot_camera_key_at(shot, frame);
+    CameraKey key = { frame, had != NULL ? had->camera : shot_camera_at(shot, frame),
+                      passing != FALSE };
+
+    return change_camera_key(shot, frame, key, FALSE);
+}
+
 gboolean shot_remove_camera_key(Shot *shot, guint frame)
 {
     const CameraKey *key = shot_camera_key_at(shot, frame);
-    Camera old;
+    CameraKey old;
 
     if (key == NULL)
         return FALSE;
-    record_edit(shot, (Edit){ .kind = EDIT_SET_CAMERA, .frame = frame, .camera = key->camera,
+    record_edit(shot, (Edit){ .kind = EDIT_SET_CAMERA, .frame = frame, .key = *key,
                               .key_present = TRUE });
-    put_camera_key(shot, frame, FALSE, camera_whole_paper(), &old);
+    put_camera_key(shot, frame, FALSE, *key, &old);
     return TRUE;
 }
 
@@ -1341,11 +1459,11 @@ static void swap_background(Shot *shot, Edit *edit)
  * so the change is on show. */
 static void swap_camera(Shot *shot, Edit *edit)
 {
-    Camera shown;
-    gboolean had = put_camera_key(shot, edit->frame, edit->key_present, edit->camera, &shown);
+    CameraKey shown;
+    gboolean had = put_camera_key(shot, edit->frame, edit->key_present, edit->key, &shown);
 
     edit->key_present = had;
-    edit->camera = shown;
+    edit->key = shown;
     land_on_frame(shot, edit->frame);
 }
 

@@ -259,20 +259,28 @@ frame the exposure sheet is on, and moves as you move down the sheet or play the
 To move the camera, go to a frame and drag inside the frame to move it, or drag a corner
 to make it smaller or larger, with the opposite corner staying where it is. That sets the
 camera's position on that frame, and marks the frame with a blue diamond in the camera
-column at the right of the exposure sheet. The camera travels in a straight line between
-the frames it has a position on, a blue line down the column showing where, easing out of
-each position and into the next: slow to leave, quickest in the middle, slow to arrive. It
+column at the right of the exposure sheet. The camera travels between the frames it
+has a position on, a blue line down the column showing where, in a straight line and
+easing out of each position and into the next: slow to leave, quickest in the middle, slow
+to arrive (unless a position is a passing one, below). It
 holds the first position on the frames before it and the last on the frames after. So for a slow
 push in, set the camera wide on frame 1 and tight on the ball on frame 26, and the frames
-between follow. A frame with no mark can be given a position by dragging the field there
-too, which bends the move through it; the camera then eases to a stop there and
-sets off again, as it does at every mark, so a mark in the middle of a move changes its
-pace even if the camera was already passing through that spot.
+between follow. A frame with no mark can be given a position by dragging the field there too, which bends
+the move through it.
+
+A mark is either a **stop** (the blue diamond), where the camera eases to a halt and sets off
+again, or a **passing** position (a blue dot), where it keeps moving: it goes through at
+speed and curves through the position rather than turning a corner, without swinging past
+the positions either side. Use passing marks to redirect a move in the middle and stops
+where the camera should really come to rest. New marks are stops. The first and last marks
+are always stops, since the camera has nowhere to carry on to, whatever they are marked.
 
 | Do this                          | To                                      |
 | -------------------------------- | --------------------------------------- |
 | `V`, or **Edit** → **Camera View** | Switch to seeing only what the camera sees: its field fills the sheet of paper on the frame the sheet is on, as the shot will look, while you play or step through the frames; the title bar says "camera view". Nothing can be drawn or dragged until you switch back. The light box and the washed-out background are left out |
-| `K`, or **Edit** → **Set Camera Position** | Mark the frame the sheet is on with the camera where it is, without moving it: the way to say "wide on frame 1" when the camera is already there |
+| `Ctrl`+`↓` / `Ctrl`+`↑`, or **Edit** → **Next Camera Position** / **Previous Camera Position** | Go along the sheet to the next / previous frame the camera has a position on, stop or passing, however far away: only the sheet moves, and nothing in the shot changes. It beeps when there is none that way, and the menu items are greyed out |
+| `K`, or **Edit** → **Set Camera Position** | Mark the frame the sheet is on as a stop, with the camera where it is on that frame, without moving it: the way to say "wide on frame 1" when the camera is already there; or make the mark already there a stop |
+| `J`, or **Edit** → **Set Camera Position to Pass Through** | Mark the frame the sheet is on as a passing position, where the camera is on that frame; or make the mark already there passing, leaving it where it is. `K` makes it a stop again |
 | `Shift`+`K`, or **Edit** → **Remove Camera Position** | Take the mark off the frame, so the camera finds its own way there between the marks either side |
 
 The frame always has the paper's 4:3 shape, stays on the paper, and can't be made
@@ -281,6 +289,12 @@ or redoing a camera change takes the sheet to the frame it was on. The blank row
 end of the sheet has no frame to set a position on. The camera's marks are rows of the
 sheet like the levels' columns, and stay where they are when frames are inserted, deleted
 or held longer in a level. They are saved with the shot.
+
+If frames are taken off the end of the sheet so that a mark is left beyond the last one, the
+mark is kept and saved, but the camera ignores it while it is out there: it moves as if the
+mark weren't there, so the last mark still on the sheet ends the move, and the camera column
+stops its line there. Lengthen the sheet to reach the mark again and it takes part once more.
+The next and previous position keys skip it too, as there is no row to go to.
 
 A shot is saved as one `.shot` file wherever you choose. The title shows the
 file's name, with a `*` in front while there are unsaved changes; if you start

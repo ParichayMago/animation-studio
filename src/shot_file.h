@@ -5,10 +5,11 @@
 
 /* A shot is saved as one plain-text file:
  *
- *   animation-studio-shot 10
+ *   animation-studio-shot 11
  *   background pictures/field.png
- *   cameras 2
+ *   cameras 3
  *   camera 1 0.00 0.00 1600.00
+ *   camera 13 800.00 600.00 800.00 passing
  *   camera 26 400.00 300.00 800.00
  *   levels 2
  *   level 1 drawings 2
@@ -48,7 +49,9 @@
  * a position is set on, in order of frame, with the frame numbered from 1 as on the
  * exposure sheet and the position given as the x and y of the top-left corner of
  * the camera's field and its width, in paper units; its height is the paper's
- * shape over that width. The camera travels between the positions (see Shot in
+ * shape over that width. " passing" after the width, from format 11, says the camera
+ * goes through that position without stopping; without it the camera comes to a stop
+ * there. The camera travels between the positions (see CameraKey and Shot in
  * shot.h). Numbers that put the field outside the paper or make it too small are
  * brought back to the nearest field that isn't, but a width of nothing or less is
  * an error, and so is a frame that isn't after the one before.
@@ -72,7 +75,7 @@
  * drawing of that level shot on it. A drawing can be on any number of frames,
  * or none, and one level's column can be shorter than another's.
  *
- * Formats before 10 had no cameras lines, formats before 9 had no stroke colours, formats before 8 no fills lines, formats before 7 no locked lines, formats before 6 no hidden lines, and
+ * Formats before 11 had no " passing", formats before 10 had no cameras lines, formats before 9 had no stroke colours, formats before 8 no fills lines, formats before 7 no locked lines, formats before 6 no hidden lines, and
  * formats before 5 no background line.
  * Format 3 had a single level, with no "levels" or "level" lines: just
  * "drawings <number>" and what follows it. Format 2 had no frames lines, but a "hold <number>" line after each drawing's header: the

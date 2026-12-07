@@ -5,7 +5,7 @@
 #include <string.h>
 
 #define MAGIC "animation-studio-shot"
-#define VERSION 10
+#define VERSION 11
 
 /* Shots of format 2 gave every drawing a single run of frames, up to this long. */
 #define V2_MAX_HOLD 99
@@ -49,6 +49,8 @@ static char *shot_text(const Shot *shot, const char *dir)
         append_number(out, key->camera.y);
         g_string_append_c(out, ' ');
         append_number(out, key->camera.width);
+        if (key->passing)
+            g_string_append(out, " passing");
         g_string_append_c(out, '\n');
     }
     g_string_append_printf(out, "levels %u\n", shot_level_count(shot));
@@ -414,11 +416,12 @@ static gboolean read_level(Reader *reader, Shot *shot, guint level, GError **err
     return ok;
 }
 
-/* Reads "camera <frame> <x> <y> <width>", the frame from 1. A field that strays
+/* Reads "camera <frame> <x> <y> <width>", the frame from 1, with " passing" after
+ * it from format 11. A field that strays
  * outside the paper, or is smaller than the camera allows, is brought back in
  * rather than refused: the numbers are saved to two decimals, so one at the
  * paper's edge can come back a hair over it. */
-static gboolean read_camera_key(const char *line, CameraKey *key)
+static gboolean read_camera_key(const char *line, int version, CameraKey *key)
 {
     const char *p = line + strlen("camera");
     double value[3];
@@ -440,7 +443,12 @@ static gboolean read_camera_key(const char *line, CameraKey *key)
             return FALSE;
         p = end;
     }
-    if (*p != '\0' || value[2] <= 0)
+    key->passing = FALSE;
+    if (version >= 11 && strcmp(p, " passing") == 0)
+        key->passing = TRUE;
+    else if (*p != '\0')
+        return FALSE;
+    if (value[2] <= 0)
         return FALSE;
     key->frame = (guint)frame - 1;
     key->camera = camera_clamp((Camera){ value[0], value[1], value[2] });
@@ -466,8 +474,8 @@ static gboolean read_cameras(Reader *reader, Shot *shot, GError **error)
         CameraKey key;
 
         line = next_line(reader);
-        if (line == NULL || !read_camera_key(line, &key))
-            return fail(error, reader, "\u201ccamera <frame> <x> <y> <width>\u201d");
+        if (line == NULL || !read_camera_key(line, reader->version, &key))
+            return fail(error, reader, "\u201ccamera <frame> <x> <y> <width>\u201d, and \u201cpassing\u201d if it is");
         if (k > 0 && key.frame <= g_array_index(shot->camera_keys, CameraKey, k - 1).frame)
             return fail(error, reader, "a camera frame after the one before");
         g_array_append_val(shot->camera_keys, key);

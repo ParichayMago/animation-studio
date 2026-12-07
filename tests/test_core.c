@@ -4555,6 +4555,366 @@ static void test_the_camera_view_shows_the_other_levels_on_the_frame_the_sheet_i
     shot_free(shot);
 }
 
+static double width_step(const Shot *shot, guint frame)
+{
+    return shot_camera_at(shot, frame - 1).width - shot_camera_at(shot, frame).width;
+}
+
+static void test_a_passing_position_is_gone_through_without_slowing(void)
+{
+    Shot *shot = make_shot_of_frames(30);
+    Camera wide = WIDE;
+    Camera tight = TIGHT;
+    Camera middle = camera_between(&wide, &tight, 0.5);
+
+    shot_set_camera(shot, 0, wide);
+    shot_set_camera(shot, 12, middle);
+    shot_set_camera(shot, 24, tight);
+
+    /* As a stop, the camera creeps up to the middle position and away from it. */
+    double stop_in = width_step(shot, 12);
+    double stop_out = width_step(shot, 13);
+    g_assert_cmpfloat(stop_in, <, 12);
+    g_assert_cmpfloat(stop_out, <, 12);
+
+    g_assert_true(shot_set_camera_passing(shot, 12, TRUE));
+    assert_camera(shot_camera_at(shot, 12), middle);
+    assert_camera(shot_camera_at(shot, 0), wide);
+    assert_camera(shot_camera_at(shot, 24), tight);
+    /* As a passing position, it goes through at the pace of the whole move (50 a frame). */
+    g_assert_cmpfloat(width_step(shot, 12), >, 40);
+    g_assert_cmpfloat(width_step(shot, 13), >, 40);
+    g_assert_cmpfloat(fabs(width_step(shot, 12) - width_step(shot, 13)), <, 3);
+    /* The ends still ease. */
+    g_assert_cmpfloat(width_step(shot, 1), <, width_step(shot, 6) / 4);
+    g_assert_cmpfloat(width_step(shot, 24), <, width_step(shot, 18) / 4);
+    for (guint f = 1; f <= 24; f++)
+        g_assert_cmpfloat(width_step(shot, f), >, 0);
+    shot_free(shot);
+}
+
+static void test_a_passing_position_curves_the_path_without_a_corner(void)
+{
+    Shot *shot = make_shot_of_frames(30);
+
+    /* The field goes right, then back left: x turns round at the passing position. */
+    shot_set_camera(shot, 0, (Camera){ 0, 0, 800 });
+    shot_set_camera(shot, 10, (Camera){ 800, 0, 800 });
+    shot_set_camera(shot, 20, (Camera){ 0, 0, 800 });
+    shot_set_camera_passing(shot, 10, TRUE);
+
+    for (guint f = 0; f <= 20; f++) {
+        g_assert_cmpfloat(shot_camera_at(shot, f).x, >=, 0);
+        g_assert_cmpfloat(shot_camera_at(shot, f).x, <=, 800);
+    }
+    g_assert_cmpfloat(shot_camera_at(shot, 9).x, <, 800);
+    g_assert_cmpfloat(shot_camera_at(shot, 11).x, <, 800);
+    g_assert_cmpfloat(shot_camera_at(shot, 9).x, >, 700);
+    shot_free(shot);
+}
+
+static void test_a_passing_position_never_makes_the_camera_overshoot(void)
+{
+    Shot *shot = make_shot_of_frames(40);
+
+    /* A long fast move then a short slow one: a careless curve would swing past 900. */
+    shot_set_camera(shot, 0, WIDE);
+    shot_set_camera(shot, 5, (Camera){ 300, 200, 1000 });
+    shot_set_camera(shot, 25, (Camera){ 330, 220, 900 });
+    shot_set_camera_passing(shot, 5, TRUE);
+
+    double last = PAPER_WIDTH;
+    for (guint f = 0; f <= 25; f++) {
+        double width = shot_camera_at(shot, f).width;
+
+        g_assert_cmpfloat(width, <=, last);
+        g_assert_cmpfloat(width, >=, 900);
+        last = width;
+    }
+    shot_free(shot);
+}
+
+static void test_the_first_and_last_positions_are_stops_whatever_they_are_marked(void)
+{
+    Shot *shot = make_shot_of_frames(30);
+    Shot *other = make_shot_of_frames(30);
+
+    for (int i = 0; i < 2; i++) {
+        Shot *s = i == 0 ? shot : other;
+
+        shot_set_camera(s, 2, WIDE);
+        shot_set_camera(s, 12, (Camera){ 200, 100, 1000 });
+        shot_set_camera(s, 22, TIGHT);
+    }
+    shot_set_camera_passing(other, 2, TRUE);
+    shot_set_camera_passing(other, 22, TRUE);
+    for (guint f = 0; f < 30; f++)
+        assert_camera(shot_camera_at(shot, f), shot_camera_at(other, f));
+    shot_free(shot);
+    shot_free(other);
+}
+
+static void test_a_stop_next_to_a_passing_position_is_still_slowed_into(void)
+{
+    Shot *shot = make_shot_of_frames(40);
+
+    shot_set_camera(shot, 0, WIDE);
+    shot_set_camera(shot, 10, (Camera){ 100, 100, 1300 });
+    shot_set_camera(shot, 20, (Camera){ 300, 200, 1000 });
+    shot_set_camera(shot, 30, TIGHT);
+    shot_set_camera_passing(shot, 10, TRUE);
+    shot_set_camera_passing(shot, 20, TRUE);
+
+    /* Both passing, so the pace carries across 10 and 20 and eases only into 30. */
+    g_assert_cmpfloat(width_step(shot, 30), <, width_step(shot, 25) / 3);
+    g_assert_cmpfloat(width_step(shot, 20), >, width_step(shot, 30) * 2);
+    g_assert_cmpfloat(width_step(shot, 11), >, width_step(shot, 1) * 3);
+    shot_free(shot);
+}
+
+static void test_a_position_is_made_passing_or_a_stop_in_place(void)
+{
+    Shot *shot = make_shot_of_frames(30);
+
+    shot_set_camera(shot, 0, WIDE);
+    shot_set_camera(shot, 20, TIGHT);
+    Camera there = shot_camera_at(shot, 10);
+
+    /* No position on frame 10: one is made where the camera is, of the kind asked for. */
+    g_assert_true(shot_set_camera_passing(shot, 10, TRUE));
+    g_assert_true(shot_camera_key_at(shot, 10)->passing);
+    assert_camera(shot_camera_key_at(shot, 10)->camera, there);
+    g_assert_false(shot_set_camera_passing(shot, 10, TRUE));
+
+    /* Making it a stop leaves it where it is. */
+    g_assert_true(shot_set_camera_passing(shot, 10, FALSE));
+    g_assert_false(shot_camera_key_at(shot, 10)->passing);
+    assert_camera(shot_camera_key_at(shot, 10)->camera, there);
+    g_assert_false(shot_set_camera_passing(shot, 10, FALSE));
+
+    /* A new position is a stop. */
+    g_assert_true(shot_set_camera(shot, 15, TIGHT));
+    g_assert_false(shot_camera_key_at(shot, 15)->passing);
+    g_assert_false(shot_set_camera_passing(shot, 30, TRUE)); /* past the sheet */
+    g_assert_null(shot_camera_key_at(shot, 30));
+    shot_free(shot);
+}
+
+static void test_moving_a_passing_position_leaves_it_passing(void)
+{
+    Shot *shot = make_shot_of_frames(30);
+
+    shot_set_camera(shot, 0, WIDE);
+    shot_set_camera(shot, 20, TIGHT);
+    shot_set_camera_passing(shot, 10, TRUE);
+
+    g_assert_true(shot_set_camera(shot, 10, (Camera){ 200, 100, 1200 }));
+    g_assert_true(shot_camera_key_at(shot, 10)->passing);
+    shot_begin_camera(shot);
+    g_assert_true(shot_drag_camera(shot, 10, (Camera){ 300, 150, 1100 }));
+    g_assert_true(shot_drag_camera(shot, 10, (Camera){ 320, 160, 1050 }));
+    g_assert_true(shot_camera_key_at(shot, 10)->passing);
+    assert_camera(shot_camera_key_at(shot, 10)->camera, (Camera){ 320, 160, 1050 });
+    shot_free(shot);
+}
+
+static void test_the_kind_of_a_position_can_be_undone_and_removal_keeps_it(void)
+{
+    Shot *shot = make_shot_of_frames(30);
+
+    shot_set_camera(shot, 0, WIDE);
+    shot_set_camera(shot, 20, TIGHT);
+    g_assert_true(shot_set_camera_passing(shot, 10, TRUE));
+    g_assert_true(shot_set_camera_passing(shot, 10, FALSE));
+    g_assert_true(shot_set_camera_passing(shot, 10, TRUE));
+    g_assert_true(shot_remove_camera_key(shot, 10));
+
+    g_assert_true(shot_undo(shot)); /* the removal */
+    g_assert_true(shot_camera_key_at(shot, 10)->passing);
+    g_assert_true(shot_undo(shot)); /* passing again */
+    g_assert_false(shot_camera_key_at(shot, 10)->passing);
+    g_assert_true(shot_undo(shot)); /* the stop */
+    g_assert_true(shot_camera_key_at(shot, 10)->passing);
+    g_assert_true(shot_undo(shot)); /* the position itself */
+    g_assert_null(shot_camera_key_at(shot, 10));
+    g_assert_true(shot_redo(shot));
+    g_assert_true(shot_camera_key_at(shot, 10)->passing);
+    g_assert_true(shot_redo(shot));
+    g_assert_false(shot_camera_key_at(shot, 10)->passing);
+    shot_free(shot);
+}
+
+static void test_stops_alone_move_exactly_as_the_ease_says(void)
+{
+    Shot *shot = make_shot_of_frames(30);
+    Camera wide = WIDE;
+    Camera tight = TIGHT;
+
+    shot_set_camera(shot, 0, wide);
+    shot_set_camera(shot, 20, tight);
+    for (guint f = 0; f <= 20; f++)
+        assert_camera(shot_camera_at(shot, f), camera_between(&wide, &tight, camera_ease(f / 20.0)));
+    shot_free(shot);
+}
+
+static void test_next_and_previous_camera_positions_are_found_of_either_kind(void)
+{
+    Shot *shot = make_shot_of_frames(60);
+    guint found = 99;
+
+    g_assert_false(shot_next_camera_key(shot, 0, &found));
+    g_assert_false(shot_previous_camera_key(shot, 30, &found));
+    g_assert_cmpuint(found, ==, 99); /* left alone */
+
+    shot_set_camera(shot, 0, WIDE);
+    shot_set_camera_passing(shot, 20, TRUE);
+    shot_set_camera(shot, 41, TIGHT);
+
+    g_assert_true(shot_next_camera_key(shot, 0, &found));
+    g_assert_cmpuint(found, ==, 20);
+    g_assert_true(shot_next_camera_key(shot, 20, &found)); /* from a position, the one after */
+    g_assert_cmpuint(found, ==, 41);
+    g_assert_true(shot_next_camera_key(shot, 7, &found));
+    g_assert_cmpuint(found, ==, 20);
+    g_assert_false(shot_next_camera_key(shot, 41, &found));
+    g_assert_false(shot_next_camera_key(shot, 59, &found));
+    g_assert_false(shot_next_camera_key(shot, 60, &found)); /* the blank row */
+
+    g_assert_true(shot_previous_camera_key(shot, 41, &found));
+    g_assert_cmpuint(found, ==, 20);
+    g_assert_true(shot_previous_camera_key(shot, 20, &found));
+    g_assert_cmpuint(found, ==, 0);
+    g_assert_true(shot_previous_camera_key(shot, 59, &found));
+    g_assert_cmpuint(found, ==, 41);
+    g_assert_true(shot_previous_camera_key(shot, 60, &found)); /* from the blank row */
+    g_assert_cmpuint(found, ==, 41);
+    g_assert_false(shot_previous_camera_key(shot, 0, &found));
+    g_assert_true(shot_previous_camera_key(shot, 1, &found));
+    g_assert_cmpuint(found, ==, 0);
+    shot_free(shot);
+}
+
+static void test_finding_camera_positions_changes_nothing_and_skips_those_off_the_sheet(void)
+{
+    Shot *shot = make_shot_of_frames(30);
+    guint found;
+
+    shot_set_camera(shot, 5, WIDE);
+    shot_set_camera(shot, 25, TIGHT);
+    shot_set_camera_passing(shot, 15, TRUE);
+    guint64 state = shot_edit_state(shot);
+    guint keys = shot->camera_keys->len;
+
+    g_assert_true(shot_next_camera_key(shot, 5, &found));
+    g_assert_true(shot_previous_camera_key(shot, 25, &found));
+    g_assert_cmpuint(shot_edit_state(shot), ==, state);
+    g_assert_cmpuint(shot->camera_keys->len, ==, keys);
+
+    /* Take frames off the end of the sheet: the position at 25 stays, but isn't a row. */
+    shot_select_frame(shot, 0);
+    shot_forget_history(shot);
+    for (int i = 0; i < 10; i++)
+        shot_delete_frame(shot, 29 - (guint)i);
+    g_assert_cmpuint(shot_frame_count(shot), ==, 20);
+    g_assert_nonnull(shot_camera_key_at(shot, 25));
+    g_assert_true(shot_next_camera_key(shot, 5, &found));
+    g_assert_cmpuint(found, ==, 15);
+    g_assert_false(shot_next_camera_key(shot, 15, &found));
+    g_assert_true(shot_previous_camera_key(shot, 20, &found));
+    g_assert_cmpuint(found, ==, 15);
+    shot_free(shot);
+}
+
+static void take_frames_off_the_end(Shot *shot, guint keep)
+{
+    while (shot_frame_count(shot) > keep)
+        g_assert_true(shot_delete_frame(shot, shot_frame_count(shot) - 1));
+}
+
+static void test_a_position_beyond_the_end_of_the_sheet_is_kept_but_takes_no_part_in_the_move(void)
+{
+    Shot *shot = make_shot_of_frames(30);
+
+    shot_set_camera(shot, 0, WIDE);
+    shot_set_camera(shot, 25, TIGHT);
+    Camera at_10 = shot_camera_at(shot, 10);
+
+    g_assert_cmpuint(shot_camera_key_count(shot), ==, 2);
+    g_assert_cmpfloat(at_10.width, <, PAPER_WIDTH);
+
+    take_frames_off_the_end(shot, 20); /* frames 0 to 19: the position on 25 is off the end */
+    g_assert_cmpuint(shot_camera_key_count(shot), ==, 1);
+    g_assert_cmpuint(shot->camera_keys->len, ==, 2);
+    g_assert_nonnull(shot_camera_key_at(shot, 25));
+    for (guint f = 0; f < 40; f += 3)
+        assert_camera(shot_camera_at(shot, f), WIDE); /* nothing pulls it towards 25 */
+
+    /* Lengthen the sheet to reach it again, and it is part of the move once more. */
+    shot_shoot_drawing(shot, 0, 0, 30);
+    g_assert_cmpuint(shot_frame_count(shot), ==, 30);
+    g_assert_cmpuint(shot_camera_key_count(shot), ==, 2);
+    assert_camera(shot_camera_at(shot, 10), at_10);
+    assert_camera(shot_camera_at(shot, 25), TIGHT);
+    shot_free(shot);
+}
+
+static void test_the_last_position_on_the_sheet_ends_the_move_as_a_stop(void)
+{
+    Shot *shot = make_shot_of_frames(30);
+    Camera wide = WIDE;
+    Camera middle = { 300, 200, 1000 };
+
+    shot_set_camera(shot, 0, wide);
+    shot_set_camera(shot, 10, middle);
+    shot_set_camera(shot, 25, TIGHT);
+    shot_set_camera_passing(shot, 10, TRUE);
+    take_frames_off_the_end(shot, 20);
+
+    /* The passing position is now the last that counts, and so the end of the move. */
+    for (guint f = 0; f <= 10; f++)
+        assert_camera(shot_camera_at(shot, f), camera_between(&wide, &middle, camera_ease(f / 10.0)));
+    for (guint f = 11; f < 25; f++)
+        assert_camera(shot_camera_at(shot, f), middle);
+    shot_free(shot);
+}
+
+static void test_with_every_position_beyond_the_sheet_the_camera_sees_the_whole_paper(void)
+{
+    Shot *shot = make_shot_of_frames(30);
+
+    shot_set_camera(shot, 22, TIGHT);
+    shot_set_camera(shot, 27, WIDE);
+    take_frames_off_the_end(shot, 20);
+    g_assert_cmpuint(shot_camera_key_count(shot), ==, 0);
+    g_assert_cmpuint(shot->camera_keys->len, ==, 2);
+    for (guint f = 0; f < 30; f += 4)
+        assert_camera(shot_camera_at(shot, f), WIDE);
+
+    /* A position on the blank row is beyond the end too. */
+    shot_set_camera(shot, 5, TIGHT);
+    shot_shoot_drawing(shot, 0, 0, 22);
+    g_assert_cmpuint(shot_frame_count(shot), ==, 22);
+    g_assert_cmpuint(shot_camera_key_count(shot), ==, 1); /* frame 22 is the blank row */
+    shot_shoot_drawing(shot, 0, 0, 23);
+    g_assert_cmpuint(shot_camera_key_count(shot), ==, 2);
+    shot_free(shot);
+}
+
+static void test_a_new_position_among_those_beyond_the_sheet_goes_in_order(void)
+{
+    Shot *shot = make_shot_of_frames(30);
+
+    shot_set_camera(shot, 25, TIGHT);
+    take_frames_off_the_end(shot, 20);
+    g_assert_true(shot_set_camera(shot, 3, WIDE));
+    g_assert_true(shot_set_camera(shot, 15, (Camera){ 100, 100, 800 }));
+    g_assert_cmpuint(shot->camera_keys->len, ==, 3);
+    g_assert_cmpuint(shot_camera_key_count(shot), ==, 2);
+    g_assert_cmpuint(g_array_index(shot->camera_keys, CameraKey, 2).frame, ==, 25);
+    assert_camera(shot_camera_at(shot, 19), (Camera){ 100, 100, 800 });
+    shot_free(shot);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -4744,6 +5104,21 @@ int main(int argc, char **argv)
     g_test_add_func("/camera/locked-and-levels", test_the_camera_can_be_set_on_a_locked_level_and_belongs_to_no_level);
     g_test_add_func("/camera/frames-move", test_positions_stay_on_their_frames_when_a_levels_frames_move);
     g_test_add_func("/camera/forget-history", test_forgetting_history_keeps_the_positions);
+    g_test_add_func("/camera/stops-are-the-ease", test_stops_alone_move_exactly_as_the_ease_says);
+    g_test_add_func("/camera/passing", test_a_passing_position_is_gone_through_without_slowing);
+    g_test_add_func("/camera/passing-curve", test_a_passing_position_curves_the_path_without_a_corner);
+    g_test_add_func("/camera/passing-no-overshoot", test_a_passing_position_never_makes_the_camera_overshoot);
+    g_test_add_func("/camera/passing-ends", test_the_first_and_last_positions_are_stops_whatever_they_are_marked);
+    g_test_add_func("/camera/passing-then-stop", test_a_stop_next_to_a_passing_position_is_still_slowed_into);
+    g_test_add_func("/camera/passing-set", test_a_position_is_made_passing_or_a_stop_in_place);
+    g_test_add_func("/camera/passing-moved", test_moving_a_passing_position_leaves_it_passing);
+    g_test_add_func("/camera/passing-undo", test_the_kind_of_a_position_can_be_undone_and_removal_keeps_it);
+    g_test_add_func("/camera/find", test_next_and_previous_camera_positions_are_found_of_either_kind);
+    g_test_add_func("/camera/find-changes-nothing", test_finding_camera_positions_changes_nothing_and_skips_those_off_the_sheet);
+    g_test_add_func("/camera/beyond-end", test_a_position_beyond_the_end_of_the_sheet_is_kept_but_takes_no_part_in_the_move);
+    g_test_add_func("/camera/beyond-end-last", test_the_last_position_on_the_sheet_ends_the_move_as_a_stop);
+    g_test_add_func("/camera/beyond-end-all", test_with_every_position_beyond_the_sheet_the_camera_sees_the_whole_paper);
+    g_test_add_func("/camera/beyond-end-order", test_a_new_position_among_those_beyond_the_sheet_goes_in_order);
     g_test_add_func("/camera/xsheet-column", test_a_click_in_the_camera_column_is_on_its_row_and_the_selected_level);
     g_test_add_func("/camera/view", test_the_camera_view_fills_the_sheet_with_the_field);
     g_test_add_func("/camera/view-levels", test_the_camera_view_shows_the_other_levels_on_the_frame_the_sheet_is_on);

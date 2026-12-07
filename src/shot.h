@@ -48,10 +48,16 @@ Camera camera_between(const Camera *a, const Camera *b, double t);
  * the nearer end. */
 double camera_ease(double t);
 
-/* A position the camera has been given on a frame of the sheet. */
+/* A position the camera has been given on a frame of the sheet. The camera comes
+ * to a stop on it, easing in and out as camera_ease does, unless it is a passing
+ * position, which it goes through without slowing: it keeps its speed and
+ * direction as far as the positions either side allow, so it curves through
+ * rather than turning a corner. The first and last positions are always stops,
+ * whatever they are marked, since the camera has nowhere to carry on to. */
 typedef struct {
     guint frame; /* a row of the sheet, from 0 */
     Camera camera;
+    gboolean passing;
 } CameraKey;
 
 /* The colour pencil lines were drawn in before there was a choice, and still are
@@ -123,11 +129,16 @@ typedef struct {
     /* The frames the camera has a position set on, in order of frame, one at
      * most to a frame. The camera sees the whole paper while there are none, holds
      * the first position on the frames before it and the last on the frames after,
-     * and travels in a straight line between positions on the frames in between,
-     * easing out of each position and into the next (see shot_camera_at and
-     * camera_ease). Like the columns of the levels they are rows of the
+     * and travels between positions on the frames in between, easing out of each
+     * position that is a stop and into the next (see shot_camera_at, camera_ease and
+     * CameraKey). Like the columns of the levels they are rows of the
      * sheet, and don't move when frames are inserted or deleted in a level. Edits
-     * to them can be undone, and they are saved with the shot. */
+     * to them can be undone, and they are saved with the shot.
+     *
+     * A position on a frame past the end of the sheet (shot_frame_count), left
+     * there when frames were taken off, is kept and saved but takes no part in the
+     * camera's move while it is out there: the camera acts as if it weren't, and
+     * comes back into play if the sheet grows to reach it again. */
     GArray *camera_keys; /* of CameraKey */
 
     /* The row of the sheet the cursor is on, or shot_frame_count() for the blank
@@ -199,19 +210,31 @@ Level *shot_add_level(Shot *shot);
 gboolean shot_set_background(Shot *shot, const char *path);
 
 /* Where the camera is on frame: the position set on it, if there is one, and
- * otherwise as described for camera_keys. Frames past the sheet's end count too. */
+ * otherwise as described for camera_keys, using only the positions that are on rows
+ * of the sheet. Frames past the sheet's end count too. */
 Camera shot_camera_at(const Shot *shot, guint frame);
+
+/* How many of the camera's positions are on rows of the sheet: the first this many
+ * of camera_keys, which are the ones the camera's move is made of. */
+guint shot_camera_key_count(const Shot *shot);
 
 /* The position set on frame, or NULL if there is none. */
 const CameraKey *shot_camera_key_at(const Shot *shot, guint frame);
 
 /* Sets the camera's position on frame to camera, after camera_clamp has made it
  * valid, making that a frame the camera has been given a position on, as moving
- * the frame on the paper does and as setting a position equal to where the camera
- * already is does too. Can be undone, and works whether or not any level is
+ * the frame on the paper does. A position already there stays a stop or passing as
+ * it was; a new one is a stop. Can be undone, and works whether or not any level is
  * locked. Returns FALSE, doing nothing, if frame isn't a row of the sheet (past
  * shot_frame_count) or the position set on it already is camera. */
 gboolean shot_set_camera(Shot *shot, guint frame, Camera camera);
+
+/* Makes the position on frame a passing position, or with FALSE a stop, leaving
+ * where the camera is on that frame as it is. A frame with no position gets one,
+ * where the camera is on that frame now (shot_camera_at), of that kind. Can be
+ * undone. Returns FALSE, doing nothing, if frame isn't a row of the sheet or the
+ * position there already is that kind. */
+gboolean shot_set_camera_passing(Shot *shot, guint frame, gboolean passing);
 
 /* Dragging the camera's field about is one undo: call shot_begin_camera when the
  * mouse goes down, then shot_drag_camera for each place the field is taken to. It
@@ -224,6 +247,13 @@ gboolean shot_drag_camera(Shot *shot, guint frame, Camera camera);
  * between the positions either side. Can be undone. Returns FALSE, doing nothing,
  * if none is set on it. */
 gboolean shot_remove_camera_key(Shot *shot, guint frame);
+
+/* The nearest frame after frame, or before it, that the camera has a position on,
+ * stop or passing, to go to it along the sheet. Only rows of the sheet count: a
+ * position left on a frame past the end of the sheet, after frames were taken
+ * off, can't be gone to. Returns FALSE, leaving *found alone, if there is none. */
+gboolean shot_next_camera_key(const Shot *shot, guint frame, guint *found);
+gboolean shot_previous_camera_key(const Shot *shot, guint frame, guint *found);
 
 /* Hides a level, or shows it again. Can be undone, and doesn't change which
  * level is selected. Returns FALSE, doing nothing, if there is no such level or

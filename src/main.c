@@ -156,8 +156,14 @@ static void update_frame_actions(App *app)
     gboolean on_row = app->shot->frame < shot_frame_count(app->shot);
 
     set_action_enabled(app, "set-camera-position", on_row);
+    set_action_enabled(app, "set-camera-passing", on_row);
     set_action_enabled(app, "remove-camera-position",
                        shot_camera_key_at(app->shot, app->shot->frame) != NULL);
+    guint mark;
+    set_action_enabled(app, "next-camera-position",
+                       shot_next_camera_key(app->shot, app->shot->frame, &mark));
+    set_action_enabled(app, "previous-camera-position",
+                       shot_previous_camera_key(app->shot, app->shot->frame, &mark));
     set_action_enabled(app, "mark-first", on_row);
     set_action_enabled(app, "mark-last", on_row);
     set_action_enabled(app, "clear-marks",
@@ -961,9 +967,11 @@ static void draw_xsheet_camera_cell(cairo_t *cr, const Shot *shot, const XSheetR
     cairo_line_to(cr, x + XSHEET_CAMERA_WIDTH, row.y + row.height - 0.5);
     cairo_stroke(cr);
 
-    if (keys->len > 0) {
+    guint count = shot_camera_key_count(shot);
+
+    if (count > 0) {
         guint first = g_array_index(keys, CameraKey, 0).frame;
-        guint last = g_array_index(keys, CameraKey, keys->len - 1).frame;
+        guint last = g_array_index(keys, CameraKey, count - 1).frame;
         /* The camera travels over the top half of the row if it is on the way in from a
          * position on an earlier row, and the bottom half if on the way out to a later one. */
         gboolean before = first < r->frame && last >= r->frame;
@@ -982,11 +990,16 @@ static void draw_xsheet_camera_cell(cairo_t *cr, const Shot *shot, const XSheetR
         cairo_stroke(cr);
     }
     if (key) {
-        cairo_move_to(cr, middle, centre - 6);
-        cairo_line_to(cr, middle + 6, centre);
-        cairo_line_to(cr, middle, centre + 6);
-        cairo_line_to(cr, middle - 6, centre);
-        cairo_close_path(cr);
+        /* A diamond where the camera stops, a round dot where it passes through. */
+        if (shot_camera_key_at(shot, r->frame)->passing) {
+            cairo_arc(cr, middle, centre, 5, 0, 2 * G_PI);
+        } else {
+            cairo_move_to(cr, middle, centre - 6);
+            cairo_line_to(cr, middle + 6, centre);
+            cairo_line_to(cr, middle, centre + 6);
+            cairo_line_to(cr, middle - 6, centre);
+            cairo_close_path(cr);
+        }
         cairo_set_source_rgb(cr, 0.10, 0.50, 0.90);
         cairo_fill_preserve(cr);
         cairo_set_source_rgb(cr, 1, 1, 1);
@@ -1526,21 +1539,62 @@ static void on_camera_view_changed(GSimpleAction *action, GVariant *value, gpoin
     gtk_widget_queue_draw(app->canvas);
 }
 
-static void on_set_camera_position(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+/* Marks the frame the sheet is on with the camera where it is on that frame, as a
+ * position it stops at or passes through. */
+static void set_camera_position(App *app, gboolean passing)
 {
-    App *app = user_data;
-    (void)action;
-    (void)parameter;
-
     stop_playback(app);
-    Camera camera = shot_camera_at(app->shot, app->shot->frame);
-
-    if (shot_set_camera(app->shot, app->shot->frame, camera)) {
+    if (shot_set_camera_passing(app->shot, app->shot->frame, passing)) {
         app->cache_valid = FALSE;
         update_title(app);
         gtk_widget_queue_draw(app->canvas);
         gtk_widget_queue_draw(app->xsheet);
     }
+}
+
+static void on_set_camera_position(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    (void)action;
+    (void)parameter;
+    set_camera_position(user_data, FALSE);
+}
+
+static void on_set_camera_passing(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    (void)action;
+    (void)parameter;
+    set_camera_position(user_data, TRUE);
+}
+
+/* Goes along the sheet to the next camera position, or the previous, of either kind. */
+static void go_to_camera_position(App *app, gboolean forward)
+{
+    guint frame;
+
+    stop_playback(app);
+    app->entry_len = 0;
+    if (!(forward ? shot_next_camera_key(app->shot, app->shot->frame, &frame)
+                  : shot_previous_camera_key(app->shot, app->shot->frame, &frame))) {
+        beep(app);
+        return;
+    }
+    shot_select_frame(app->shot, frame);
+    show_current_drawing(app);
+}
+
+static void on_next_camera_position(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    (void)action;
+    (void)parameter;
+    go_to_camera_position(user_data, TRUE);
+}
+
+static void on_previous_camera_position(GSimpleAction *action, GVariant *parameter,
+                                        gpointer user_data)
+{
+    (void)action;
+    (void)parameter;
+    go_to_camera_position(user_data, FALSE);
 }
 
 static void on_remove_camera_position(GSimpleAction *action, GVariant *parameter,
@@ -1823,7 +1877,10 @@ static GtkWidget *edit_menu_button(void)
     g_object_unref(frame);
     GMenu *camera = g_menu_new();
     g_menu_append(camera, "Camera _View", "win.camera-view");
+    g_menu_append(camera, "_Next Camera Position", "win.next-camera-position");
+    g_menu_append(camera, "Pre_vious Camera Position", "win.previous-camera-position");
     g_menu_append(camera, "Set Camera _Position", "win.set-camera-position");
+    g_menu_append(camera, "Set Camera Position to Pass _Through", "win.set-camera-passing");
     g_menu_append(camera, "Remove Camera Positi_on", "win.remove-camera-position");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(camera));
     g_object_unref(camera);
@@ -2255,7 +2312,10 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { .name = "delete-frame", .activate = on_delete_frame },
         { .name = "insert-frame", .activate = on_insert_frame },
         { .name = "camera-view", .state = "false", .change_state = on_camera_view_changed },
+        { .name = "next-camera-position", .activate = on_next_camera_position },
+        { .name = "previous-camera-position", .activate = on_previous_camera_position },
         { .name = "set-camera-position", .activate = on_set_camera_position },
+        { .name = "set-camera-passing", .activate = on_set_camera_passing },
         { .name = "remove-camera-position", .activate = on_remove_camera_position },
         { .name = "mark-first", .activate = on_mark_first },
         { .name = "mark-last", .activate = on_mark_last },
@@ -2278,7 +2338,10 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { "win.delete-frame", { "Delete", "KP_Delete", NULL } },
         { "win.insert-frame", { "Insert", "KP_Insert", NULL } },
         { "win.camera-view", { "v", NULL } },
+        { "win.next-camera-position", { "<Control>Down", NULL } },
+        { "win.previous-camera-position", { "<Control>Up", NULL } },
         { "win.set-camera-position", { "k", NULL } },
+        { "win.set-camera-passing", { "j", NULL } },
         { "win.remove-camera-position", { "<Shift>k", NULL } },
         { "win.mark-first", { "bracketleft", NULL } },
         { "win.mark-last", { "bracketright", NULL } },
@@ -2378,8 +2441,10 @@ static void create_window(App *app, GtkApplication *gtk_app)
                                 "sheet is on: drag the frame to move it, or drag a corner to make "
                                 "it larger or smaller. That sets the camera's position on this "
                                 "frame, marked in the camera column of the sheet, and the camera "
-                                "travels between the frames it is set on (K sets a position "
-                                "without moving it, Shift+K takes it away)\n"
+                                "travels between the frames it is set on, easing to a stop at each "
+                                "unless it is a passing position (K sets a stop without moving the "
+                                "camera, J a passing position, Shift+K takes the position away; "
+                                "Ctrl+Down and Ctrl+Up go to the next and previous position)\n"
                                 "Press C to switch\n"
                                 "Press V to see only what the camera sees, filling the view, "
                                 "while you play and step through the shot");
