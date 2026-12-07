@@ -11,7 +11,8 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
     cmake -S . -B build        # or: cmake --preset default
     cmake --build build
     ctest --test-dir build     # optional: run the tests
-    ./build/animation-studio
+    ./build/animation-studio            # start a new shot
+    ./build/animation-studio ball.shot  # open ball.shot, or start it if it doesn't exist
 
 ## Using it
 
@@ -23,15 +24,23 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | `→` or `.`                       | Go to the next drawing                  |
 | `Home` / `End`                   | Go to the first / last drawing          |
 | `O`                              | Switch the light box off or back on     |
+| **File** menu, or `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` | New, Open, Save, Save As |
+| `Ctrl+Q`                         | Quit                                    |
 
 The light box starts on: the drawing before the one you are on shows faintly
 through the paper, so you can place the next drawing against it. The title bar
-shows which drawing you are on, and says when the light box is off. Drawings
-are not saved yet.
+shows which drawing you are on, and says when the light box is off.
+
+A shot is saved as one `.shot` file wherever you choose. The title shows the
+file's name, with a `*` in front while there are unsaved changes; if you start
+a new shot, open another or quit with unsaved changes, you are asked whether
+to save first. The file is plain text, described at the top of
+`src/shot_file.h`.
 
 ## Layout
 
 - `src/shot.c` – the drawings in a shot and the pencil strokes on each one
+- `src/shot_file.c` – saving a shot to a file and reading it back
 - `src/render.c` – fitting the 4:3 sheet into the window and drawing it with cairo
 - `src/main.c` – the GTK window, mouse and keyboard handling
-- `tests/test_core.c` – tests for the two above, run by CTest
+- `tests/` – tests for everything outside `main.c`, run by CTest

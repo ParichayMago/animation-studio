@@ -2,9 +2,13 @@
 
 #include "render.h"
 #include "shot.h"
+#include "shot_file.h"
 
 typedef struct {
     Shot *shot;
+    char *path;        /* where the shot is saved, or NULL if it never has been */
+    gboolean modified; /* changed since it was last saved or opened */
+
     GtkWidget *window;
     GtkWidget *header;
     GtkWidget *canvas;
@@ -30,6 +34,15 @@ static PaperRect canvas_paper_rect(App *app)
 
 static void update_title(App *app)
 {
+    char *name = app->path ? g_filename_display_basename(app->path) : g_strdup("Untitled");
+    char *title = g_strdup_printf("%s%s", app->modified ? "*" : "", name);
+    char *window_title = g_strdup_printf("%s \u2014 Animation Studio", title);
+    gtk_window_set_title(GTK_WINDOW(app->window), window_title);
+    gtk_header_bar_set_title(GTK_HEADER_BAR(app->header), title);
+    g_free(window_title);
+    g_free(title);
+    g_free(name);
+
     char *subtitle = g_strdup_printf("Drawing %u of %u%s", app->shot->current + 1,
                                      shot_count(app->shot),
                                      app->light_box ? "" : " \u00b7 light box off");
@@ -43,6 +56,26 @@ static void show_current_drawing(App *app)
     app->cache_valid = FALSE;
     update_title(app);
     gtk_widget_queue_draw(app->canvas);
+}
+
+static void mark_modified(App *app)
+{
+    if (app->modified)
+        return;
+    app->modified = TRUE;
+    update_title(app);
+}
+
+static void replace_shot(App *app, Shot *shot, const char *path)
+{
+    shot_free(app->shot);
+    app->shot = shot;
+    if (path != app->path) {
+        g_free(app->path);
+        app->path = g_strdup(path);
+    }
+    app->modified = FALSE;
+    show_current_drawing(app);
 }
 
 static void ensure_cache(App *app)
@@ -125,6 +158,7 @@ static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
         return FALSE;
 
     app->stroke = drawing_begin_stroke(shot_current_drawing(app->shot), px, py);
+    mark_modified(app);
 
     Point p = { px, py };
     if (app->cache_valid) {
@@ -153,6 +187,7 @@ static gboolean on_canvas_motion(GtkWidget *widget, GdkEventMotion *event,
     if (from.x == to.x && from.y == to.y)
         return TRUE;
     stroke_add_point(app->stroke, to.x, to.y);
+    mark_modified(app); /* the shot may have been saved mid-stroke */
 
     if (!app->cache_valid) {
         gtk_widget_queue_draw(widget);
@@ -186,7 +221,226 @@ static void on_add_drawing_clicked(GtkButton *button, gpointer user_data)
     (void)button;
 
     shot_add_drawing(app->shot);
+    app->modified = TRUE;
     show_current_drawing(app);
+}
+
+static void show_error(App *app, const char *message, const GError *error)
+{
+    GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(app->window), GTK_DIALOG_MODAL,
+                                               GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s",
+                                               message);
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", error->message);
+    gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+}
+
+static void add_shot_filters(GtkFileChooser *chooser, gboolean include_all)
+{
+    GtkFileFilter *shots = gtk_file_filter_new();
+    gtk_file_filter_set_name(shots, "Animation Studio shots");
+    gtk_file_filter_add_pattern(shots, "*" SHOT_FILE_EXTENSION);
+    gtk_file_chooser_add_filter(chooser, shots);
+
+    if (include_all) {
+        GtkFileFilter *all = gtk_file_filter_new();
+        gtk_file_filter_set_name(all, "All files");
+        gtk_file_filter_add_pattern(all, "*");
+        gtk_file_chooser_add_filter(chooser, all);
+    }
+}
+
+static gboolean save_to(App *app, const char *path)
+{
+    GError *error = NULL;
+
+    if (!shot_save(app->shot, path, &error)) {
+        char *name = g_filename_display_name(path);
+        char *message = g_strdup_printf("Couldn\u2019t save \u201c%s\u201d", name);
+        show_error(app, message, error);
+        g_free(message);
+        g_free(name);
+        g_error_free(error);
+        return FALSE;
+    }
+    if (path != app->path) {
+        g_free(app->path);
+        app->path = g_strdup(path);
+    }
+    app->modified = FALSE;
+    update_title(app);
+    return TRUE;
+}
+
+/* Returns FALSE if the user cancelled or the save failed. */
+static gboolean save_as(App *app)
+{
+    GtkFileChooserNative *chooser = gtk_file_chooser_native_new(
+        "Save Shot", GTK_WINDOW(app->window), GTK_FILE_CHOOSER_ACTION_SAVE, "_Save", "_Cancel");
+    GtkFileChooser *fc = GTK_FILE_CHOOSER(chooser);
+    gboolean saved = FALSE;
+
+    gtk_file_chooser_set_do_overwrite_confirmation(fc, TRUE);
+    add_shot_filters(fc, FALSE);
+    if (app->path != NULL)
+        gtk_file_chooser_set_filename(fc, app->path);
+    else
+        gtk_file_chooser_set_current_name(fc, "Untitled" SHOT_FILE_EXTENSION);
+
+    if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(chooser)) == GTK_RESPONSE_ACCEPT) {
+        char *path = gtk_file_chooser_get_filename(fc);
+        saved = save_to(app, path);
+        g_free(path);
+    }
+    g_object_unref(chooser);
+    return saved;
+}
+
+static gboolean save(App *app)
+{
+    if (app->path == NULL)
+        return save_as(app);
+    return save_to(app, app->path);
+}
+
+/* Asks what to do with unsaved changes. Returns TRUE if it is fine to throw
+ * the current shot away now: it was saved, or the user chose not to save. */
+static gboolean ok_to_discard(App *app)
+{
+    if (!app->modified)
+        return TRUE;
+
+    char *name = app->path ? g_filename_display_basename(app->path) : g_strdup("Untitled");
+    GtkWidget *dialog = gtk_message_dialog_new(
+        GTK_WINDOW(app->window), GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE,
+        "Save changes to \u201c%s\u201d first?", name);
+    g_free(name);
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+                                             "If you don\u2019t save, your changes will be lost.");
+    gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Don\u2019t Save", GTK_RESPONSE_REJECT,
+                           "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+    int response = gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+
+    switch (response) {
+    case GTK_RESPONSE_REJECT:
+        return TRUE;
+    case GTK_RESPONSE_ACCEPT:
+        return save(app);
+    default:
+        return FALSE;
+    }
+}
+
+/* If the file doesn't exist and missing_is_new is set, starts a blank shot
+ * that will be saved there. */
+static void open_path(App *app, const char *path, gboolean missing_is_new)
+{
+    GError *error = NULL;
+    Shot *shot = shot_load(path, &error);
+
+    if (shot != NULL) {
+        replace_shot(app, shot, path);
+        return;
+    }
+    if (missing_is_new && g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT)) {
+        replace_shot(app, shot_new(), path);
+    } else {
+        char *name = g_filename_display_name(path);
+        char *message = g_strdup_printf("Couldn\u2019t open \u201c%s\u201d", name);
+        show_error(app, message, error);
+        g_free(message);
+        g_free(name);
+    }
+    g_error_free(error);
+}
+
+static void on_new(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    if (ok_to_discard(app))
+        replace_shot(app, shot_new(), NULL);
+}
+
+static void on_open(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    if (!ok_to_discard(app))
+        return;
+
+    GtkFileChooserNative *chooser = gtk_file_chooser_native_new(
+        "Open Shot", GTK_WINDOW(app->window), GTK_FILE_CHOOSER_ACTION_OPEN, "_Open", "_Cancel");
+    add_shot_filters(GTK_FILE_CHOOSER(chooser), TRUE);
+    if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(chooser)) == GTK_RESPONSE_ACCEPT) {
+        char *path = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(chooser));
+        open_path(app, path, FALSE);
+        g_free(path);
+    }
+    g_object_unref(chooser);
+}
+
+static void on_save(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    (void)action;
+    (void)parameter;
+    save(user_data);
+}
+
+static void on_save_as(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    (void)action;
+    (void)parameter;
+    save_as(user_data);
+}
+
+static void on_quit(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    if (ok_to_discard(app))
+        gtk_widget_destroy(app->window);
+}
+
+static gboolean on_window_delete(GtkWidget *widget, GdkEvent *event, gpointer user_data)
+{
+    (void)widget;
+    (void)event;
+    return !ok_to_discard(user_data);
+}
+
+static GtkWidget *file_menu_button(void)
+{
+    GMenu *menu = g_menu_new();
+    GMenu *files = g_menu_new();
+    GMenu *quit = g_menu_new();
+
+    g_menu_append(files, "_New", "win.new");
+    g_menu_append(files, "_Open\u2026", "win.open");
+    g_menu_append(files, "_Save", "win.save");
+    g_menu_append(files, "Save _As\u2026", "win.save-as");
+    g_menu_append(quit, "_Quit", "win.quit");
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(files));
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(quit));
+
+    GtkWidget *button = gtk_menu_button_new();
+    gtk_button_set_label(GTK_BUTTON(button), "File");
+    gtk_menu_button_set_use_popover(GTK_MENU_BUTTON(button), FALSE);
+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(button), G_MENU_MODEL(menu));
+    gtk_widget_set_can_focus(button, FALSE);
+
+    g_object_unref(quit);
+    g_object_unref(files);
+    g_object_unref(menu);
+    return button;
 }
 
 static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
@@ -231,22 +485,38 @@ static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
     return TRUE;
 }
 
-static void on_activate(GtkApplication *gtk_app, gpointer user_data)
+static void create_window(App *app, GtkApplication *gtk_app)
 {
-    App *app = user_data;
-
-    if (app->window != NULL) {
-        gtk_window_present(GTK_WINDOW(app->window));
-        return;
-    }
+    static const GActionEntry actions[] = {
+        { .name = "new", .activate = on_new },
+        { .name = "open", .activate = on_open },
+        { .name = "save", .activate = on_save },
+        { .name = "save-as", .activate = on_save_as },
+        { .name = "quit", .activate = on_quit },
+    };
+    static const struct {
+        const char *action;
+        const char *accels[2];
+    } shortcuts[] = {
+        { "win.new", { "<Control>n", NULL } },
+        { "win.open", { "<Control>o", NULL } },
+        { "win.save", { "<Control>s", NULL } },
+        { "win.save-as", { "<Control><Shift>s", NULL } },
+        { "win.quit", { "<Control>q", NULL } },
+    };
 
     app->window = gtk_application_window_new(gtk_app);
+    g_action_map_add_action_entries(G_ACTION_MAP(app->window), actions, G_N_ELEMENTS(actions),
+                                    app);
+    for (gsize i = 0; i < G_N_ELEMENTS(shortcuts); i++)
+        gtk_application_set_accels_for_action(gtk_app, shortcuts[i].action,
+                                              shortcuts[i].accels);
     gtk_window_set_default_size(GTK_WINDOW(app->window), 1024, 800);
 
     app->header = gtk_header_bar_new();
-    gtk_header_bar_set_title(GTK_HEADER_BAR(app->header), "Animation Studio");
     gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(app->header), TRUE);
     gtk_window_set_titlebar(GTK_WINDOW(app->window), app->header);
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), file_menu_button());
 
     GtkWidget *add_button = gtk_button_new_with_label("Add Drawing");
     gtk_widget_set_tooltip_text(add_button,
@@ -274,9 +544,43 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data)
     gtk_container_add(GTK_CONTAINER(app->window), app->canvas);
 
     g_signal_connect(app->window, "key-press-event", G_CALLBACK(on_window_key_press), app);
+    g_signal_connect(app->window, "delete-event", G_CALLBACK(on_window_delete), app);
 
     update_title(app);
     gtk_widget_show_all(app->window);
+}
+
+static void on_activate(GtkApplication *gtk_app, gpointer user_data)
+{
+    create_window(user_data, gtk_app);
+}
+
+/* Started with file names: open the first; a name that doesn't exist yet
+ * starts a new shot to be saved under it. */
+static void on_open_files(GApplication *gapp, GFile **files, int n_files, const char *hint,
+                          gpointer user_data)
+{
+    App *app = user_data;
+    (void)hint;
+
+    create_window(app, GTK_APPLICATION(gapp));
+    if (n_files > 1)
+        g_printerr("animation-studio: opens one shot at a time; ignoring all but the first\n");
+
+    char *path = g_file_get_path(files[0]);
+    if (path == NULL) {
+        char *uri = g_file_get_uri(files[0]);
+        GError *error = g_error_new(G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                                    "Only files on this computer can be opened.");
+        char *message = g_strdup_printf("Couldn\u2019t open \u201c%s\u201d", uri);
+        show_error(app, message, error);
+        g_free(message);
+        g_error_free(error);
+        g_free(uri);
+        return;
+    }
+    open_path(app, path, TRUE);
+    g_free(path);
 }
 
 int main(int argc, char **argv)
@@ -285,13 +589,16 @@ int main(int argc, char **argv)
     app.shot = shot_new();
     app.light_box = TRUE;
 
-    GtkApplication *gtk_app =
-        gtk_application_new("org.example.AnimationStudio", G_APPLICATION_DEFAULT_FLAGS);
+    /* Each run is its own process with its own window and shot. */
+    GtkApplication *gtk_app = gtk_application_new(
+        "org.example.AnimationStudio", G_APPLICATION_HANDLES_OPEN | G_APPLICATION_NON_UNIQUE);
     g_signal_connect(gtk_app, "activate", G_CALLBACK(on_activate), &app);
+    g_signal_connect(gtk_app, "open", G_CALLBACK(on_open_files), &app);
     int status = g_application_run(G_APPLICATION(gtk_app), argc, argv);
     g_object_unref(gtk_app);
 
     g_clear_pointer(&app.sheet_cache, cairo_surface_destroy);
     shot_free(app.shot);
+    g_free(app.path);
     return status;
 }
