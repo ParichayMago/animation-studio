@@ -38,7 +38,9 @@ static double distance_to_segment(Point p, Point a, Point b, Point *nearest)
 }
 
 /* Draws a wall from each free end of a stroke to the nearest line within reach, so
- * a line that stops a little short of another counts as joining it. Reach is the
+ * a line that stops a little short of another counts as joining it, and to each
+ * edge of the paper within reach, so a line that stops just short of the edge
+ * counts as reaching it. Reach is the
  * gap left between the lines as they are drawn, plus their width. A stroke's own
  * line only counts further back than a few reaches, so a bend or a wobble near its
  * end isn't taken for something to join, but a loop that nearly closes is. */
@@ -93,6 +95,19 @@ static void bridge_gaps(cairo_t *cr, const Drawing *drawing, double gap)
                 cairo_move_to(cr, from.x, from.y);
                 cairo_line_to(cr, best.x, best.y);
                 cairo_stroke(cr);
+            }
+            /* The edge of the paper is as good as a line: colour can't get round
+             * the end of a line that stops just short of it. */
+            const Point edges[4] = { { 0, from.y }, { PAPER_WIDTH, from.y },
+                                     { from.x, 0 }, { from.x, PAPER_HEIGHT } };
+
+            for (int e = 0; e < 4; e++) {
+                if (hypot(edges[e].x - from.x, edges[e].y - from.y) <= reach &&
+                    from.x >= 0 && from.x <= PAPER_WIDTH && from.y >= 0 && from.y <= PAPER_HEIGHT) {
+                    cairo_move_to(cr, from.x, from.y);
+                    cairo_line_to(cr, edges[e].x, edges[e].y);
+                    cairo_stroke(cr);
+                }
             }
         }
         g_free(along);

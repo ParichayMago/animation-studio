@@ -130,7 +130,9 @@ fills the whole shape, to the middle of the lines around it, and sits under the 
 the lines stay on top whatever the colour. A line that stops short of another, such as the
 walls of a house a few pixels above the ground line, counts as meeting it if the gap is about ten
 pixels on the screen or less (the same on screen at any window size, so more paper units when the
-paper is shown small). That is only for working out the shape: nothing is drawn across the gap.
+paper is shown small). The edge of the paper counts the same way: a ground line that starts or ends a few pixels in
+from the edge is taken to reach it, so colour poured under it doesn't get round the end. That is
+only for working out the shape: nothing is drawn across the gap.
 A wider gap lets the colour out into the rest of the paper, which undo takes back, and the way to
 find the gap. Only the free ends of lines are joined this way, so two lines that run side by side
 are never joined to each other, and a line's own bends and hooks near its end don't join it up. A shape drawn inside another is left out of the outer one's

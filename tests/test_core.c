@@ -3295,6 +3295,61 @@ static void test_filling_with_reach_changes_no_lines(void)
     shot_free(shot);
 }
 
+static void test_a_line_that_stops_just_short_of_the_paper_edge_reaches_it(void)
+{
+    /* A ground line three screen pixels in from each side, at the paper size that
+     * shows a paper unit as 0.43 of a pixel: a reach of 24 units. */
+    Shot *shot = shot_new();
+    Stroke *ground = shot_begin_stroke(shot, 7, 800);
+
+    stroke_add_point(ground, PAPER_WIDTH - 7, 800);
+    g_assert_true(shot_fill(shot, (Point){ 800, 1000 }, 0x43a047, 24));
+
+    const Fill *fill = last_fill(shot);
+
+    g_assert_true(fill_paints(fill, 800, 1000));
+    g_assert_true(fill_paints(fill, 3, 1000));
+    g_assert_true(fill_paints(fill, 800, 1190));
+    g_assert_false(fill_paints(fill, 800, 600)); /* sky */
+    g_assert_false(fill_paints(fill, 3, 700));
+    g_assert_false(fill_paints(fill, PAPER_WIDTH - 3, 700));
+    g_assert_false(fill_paints(fill, 800, 100));
+    shot_undo(shot);
+
+    /* The sky from the other side. */
+    g_assert_true(shot_fill(shot, (Point){ 800, 300 }, 0x1e88e5, 24));
+    g_assert_true(fill_paints(last_fill(shot), 800, 100));
+    g_assert_true(fill_paints(last_fill(shot), 3, 700));
+    g_assert_false(fill_paints(last_fill(shot), 800, 1000));
+    g_assert_false(fill_paints(last_fill(shot), 3, 1000));
+    shot_undo(shot);
+
+    /* Without the reach the colour gets round both ends. */
+    g_assert_true(shot_fill(shot, (Point){ 800, 1000 }, 0x43a047, 0));
+    g_assert_true(fill_paints(last_fill(shot), 800, 600));
+    shot_free(shot);
+
+    /* Likewise the top and bottom edges, and a line that is too far in. */
+    Shot *wall = shot_new();
+    Stroke *post = shot_begin_stroke(wall, 800, 10);
+
+    stroke_add_point(post, 800, PAPER_HEIGHT - 10);
+    g_assert_true(shot_fill(wall, (Point){ 400, 600 }, 0xe53935, 24));
+    g_assert_false(fill_paints(last_fill(wall), 1200, 600));
+    g_assert_false(fill_paints(last_fill(wall), 1200, 3));
+    g_assert_true(fill_paints(last_fill(wall), 400, 3));
+    shot_undo(wall);
+
+    Shot *short_line = shot_new();
+    Stroke *far = shot_begin_stroke(short_line, 60, 800);
+
+    stroke_add_point(far, PAPER_WIDTH - 60, 800);
+    g_assert_true(shot_fill(short_line, (Point){ 800, 1000 }, 0x43a047, 24));
+    g_assert_true(fill_paints(last_fill(short_line), 800, 600));
+    shot_free(short_line);
+    shot_free(wall);
+}
+
 static void test_fill_is_one_undo(void)
 {
     Shot *shot = shot_new();
@@ -3614,6 +3669,7 @@ int main(int argc, char **argv)
     g_test_add_func("/fill/join-lines", test_a_line_joins_the_middle_of_another_and_the_end_of_another);
     g_test_add_func("/fill/loop-and-hook", test_a_loop_that_nearly_closes_counts_as_closed_but_a_hook_does_not_join_itself);
     g_test_add_func("/fill/no-new-lines", test_filling_with_reach_changes_no_lines);
+    g_test_add_func("/fill/paper-edge", test_a_line_that_stops_just_short_of_the_paper_edge_reaches_it);
     g_test_add_func("/fill/undo", test_fill_is_one_undo);
     g_test_add_func("/fill/undo-clears-redo", test_a_new_edit_after_undoing_a_fill_forgets_it);
     g_test_add_func("/fill/refill", test_refilling_paints_a_new_colour_over_the_old);
