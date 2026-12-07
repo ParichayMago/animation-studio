@@ -3024,7 +3024,7 @@ static void test_fill_pours_colour_into_a_closed_shape(void)
     Shot *shot = shot_new();
 
     draw_square(shot, 400, 300, 800, 700);
-    g_assert_true(shot_fill(shot, (Point){ 600, 500 }, 0xe53935));
+    g_assert_true(shot_fill(shot, (Point){ 600, 500 }, 0xe53935, 0));
     g_assert_cmpuint(shot_current_drawing(shot)->fills->len, ==, 1);
 
     const Fill *fill = last_fill(shot);
@@ -3048,7 +3048,7 @@ static void test_fill_reaches_the_middle_of_the_line_so_no_paper_shows(void)
     Shot *shot = shot_new();
 
     draw_square(shot, 400, 300, 800, 700);
-    shot_fill(shot, (Point){ 600, 500 }, 0xe53935);
+    shot_fill(shot, (Point){ 600, 500 }, 0xe53935, 0);
 
     for (guint l = 0; l < last_fill(shot)->loops->len; l++) {
         const GArray *loop = g_ptr_array_index(last_fill(shot)->loops, l);
@@ -3074,9 +3074,9 @@ static void test_fill_on_a_line_or_off_the_paper_does_nothing(void)
     draw_square(shot, 400, 300, 800, 700);
     guint64 state = shot_edit_state(shot);
 
-    g_assert_false(shot_fill(shot, (Point){ 400, 500 }, 0xe53935));
-    g_assert_false(shot_fill(shot, (Point){ -5, 500 }, 0xe53935));
-    g_assert_false(shot_fill(shot, (Point){ 500, PAPER_HEIGHT + 1 }, 0xe53935));
+    g_assert_false(shot_fill(shot, (Point){ 400, 500 }, 0xe53935, 0));
+    g_assert_false(shot_fill(shot, (Point){ -5, 500 }, 0xe53935, 0));
+    g_assert_false(shot_fill(shot, (Point){ 500, PAPER_HEIGHT + 1 }, 0xe53935, 0));
     g_assert_cmpuint(shot_current_drawing(shot)->fills->len, ==, 0);
     g_assert_cmpuint(shot_edit_state(shot), ==, state);
     shot_free(shot);
@@ -3087,7 +3087,7 @@ static void test_fill_outside_a_shape_goes_round_it(void)
     Shot *shot = shot_new();
 
     draw_square(shot, 400, 300, 800, 700);
-    g_assert_true(shot_fill(shot, (Point){ 100, 100 }, 0x1e88e5));
+    g_assert_true(shot_fill(shot, (Point){ 100, 100 }, 0x1e88e5, 0));
 
     const Fill *fill = last_fill(shot);
 
@@ -3105,7 +3105,7 @@ static void test_fill_between_two_shapes_leaves_the_inner_one_alone(void)
 
     draw_square(shot, 300, 200, 900, 800);
     draw_square(shot, 500, 400, 700, 600);
-    g_assert_true(shot_fill(shot, (Point){ 350, 250 }, 0x43a047));
+    g_assert_true(shot_fill(shot, (Point){ 350, 250 }, 0x43a047, 0));
 
     const Fill *fill = last_fill(shot);
 
@@ -3127,7 +3127,7 @@ static void test_fill_closes_small_gaps_but_leaks_through_big_ones(void)
     stroke_add_point(edge, 800, 700);
     stroke_add_point(edge, 400, 700);
     stroke_add_point(edge, 400, 501);
-    g_assert_true(shot_fill(shot, (Point){ 600, 500 }, 0xe53935));
+    g_assert_true(shot_fill(shot, (Point){ 600, 500 }, 0xe53935, 0));
     g_assert_false(fill_paints(last_fill(shot), 100, 500));
 
     /* The same with a 60 unit gap: the colour gets out. */
@@ -3139,7 +3139,7 @@ static void test_fill_closes_small_gaps_but_leaks_through_big_ones(void)
     stroke_add_point(edge, 800, 700);
     stroke_add_point(edge, 400, 700);
     stroke_add_point(edge, 400, 530);
-    g_assert_true(shot_fill(open, (Point){ 600, 500 }, 0xe53935));
+    g_assert_true(shot_fill(open, (Point){ 600, 500 }, 0xe53935, 0));
     g_assert_true(fill_paints(last_fill(open), 100, 500));
     shot_free(open);
     shot_free(shot);
@@ -3155,7 +3155,7 @@ static void test_fill_follows_a_curve_in_one_piece(void)
 
         stroke_add_point(ring, 800 + 300 * cos(angle), 600 + 240 * sin(angle));
     }
-    g_assert_true(shot_fill(shot, (Point){ 800, 600 }, 0x8e24aa));
+    g_assert_true(shot_fill(shot, (Point){ 800, 600 }, 0x8e24aa, 0));
 
     const Fill *fill = last_fill(shot);
 
@@ -3170,6 +3170,131 @@ static void test_fill_follows_a_curve_in_one_piece(void)
     shot_free(shot);
 }
 
+/* A house on a ground line: walls and roof in one stroke that stops short of the
+ * ground by the given gap, which is what a hand does. */
+static void draw_house(Shot *shot, double gap)
+{
+    Stroke *ground = shot_begin_stroke(shot, 100, 800);
+
+    stroke_add_point(ground, 1500, 800);
+    Stroke *house = shot_begin_stroke(shot, 500, 800 - gap);
+    stroke_add_point(house, 500, 500);
+    stroke_add_point(house, 700, 350);
+    stroke_add_point(house, 900, 500);
+    stroke_add_point(house, 900, 800 - gap);
+}
+
+static void test_fill_closes_a_house_that_stops_short_of_the_ground(void)
+{
+    /* About ten screen pixels at the size the paper is usually shown, and the
+     * 2 or 3 the house was drawn short by. */
+    for (int gap = 3; gap <= 23; gap += 10) {
+        Shot *shot = shot_new();
+
+        draw_house(shot, gap);
+        g_assert_true(shot_fill(shot, (Point){ 700, 600 }, 0x6d4c41, 24));
+
+        const Fill *fill = last_fill(shot);
+
+        g_assert_true(fill_paints(fill, 700, 600));
+        g_assert_true(fill_paints(fill, 520, 790));
+        g_assert_true(fill_paints(fill, 700, 380));
+        g_assert_false(fill_paints(fill, 100, 100));  /* sky */
+        g_assert_false(fill_paints(fill, 300, 600));
+        g_assert_false(fill_paints(fill, 700, 900));  /* ground */
+        g_assert_false(fill_paints(fill, 1000, 700));
+        /* The colour stops at the ground line, and doesn't run out of the gap. */
+        g_assert_false(fill_paints(fill, 700, 806));
+        g_assert_false(fill_paints(fill, 480, 790));
+        g_assert_false(fill_paints(fill, 920, 790));
+        shot_free(shot);
+    }
+}
+
+static void test_a_gap_wider_than_the_reach_still_lets_the_colour_out(void)
+{
+    Shot *shot = shot_new();
+
+    draw_house(shot, 40);
+    g_assert_true(shot_fill(shot, (Point){ 700, 600 }, 0x6d4c41, 24));
+    g_assert_true(fill_paints(last_fill(shot), 100, 100));
+
+    /* And without any reach only the width of the lines is forgiven. */
+    Shot *tight = shot_new();
+
+    draw_house(tight, 8);
+    g_assert_true(shot_fill(tight, (Point){ 700, 600 }, 0x6d4c41, 0));
+    g_assert_true(fill_paints(last_fill(tight), 100, 100));
+    shot_free(tight);
+    shot_free(shot);
+}
+
+static void test_a_line_joins_the_middle_of_another_and_the_end_of_another(void)
+{
+    Shot *shot = shot_new();
+
+    /* Three sides in one stroke, the fourth a separate stroke that stops short of
+     * the first side's end and of the third's. */
+    Stroke *sides = shot_begin_stroke(shot, 400, 700);
+    stroke_add_point(sides, 400, 300);
+    stroke_add_point(sides, 800, 300);
+    stroke_add_point(sides, 800, 700);
+    Stroke *bottom = shot_begin_stroke(shot, 408, 706);
+    stroke_add_point(bottom, 792, 706);
+    g_assert_true(shot_fill(shot, (Point){ 600, 500 }, 0xe53935, 12));
+    g_assert_false(fill_paints(last_fill(shot), 100, 100));
+    g_assert_true(fill_paints(last_fill(shot), 600, 650));
+    shot_free(shot);
+}
+
+static void test_a_loop_that_nearly_closes_counts_as_closed_but_a_hook_does_not_join_itself(void)
+{
+    Shot *shot = shot_new();
+    Stroke *ring = shot_begin_stroke(shot, 800, 300);
+
+    /* A ring of radius 200 that stops about 12 units short of where it began. */
+    for (int i = 1; i <= 99; i++) {
+        double angle = -G_PI / 2 + i * 2 * G_PI / 100;
+
+        stroke_add_point(ring, 800 + 200 * cos(angle), 500 + 200 * sin(angle));
+    }
+    g_assert_true(shot_fill(shot, (Point){ 800, 500 }, 0x1e88e5, 0));
+    g_assert_true(fill_paints(last_fill(shot), 100, 100));
+    shot_undo(shot);
+
+    g_assert_true(shot_fill(shot, (Point){ 800, 500 }, 0x1e88e5, 12));
+    g_assert_false(fill_paints(last_fill(shot), 100, 100));
+    g_assert_true(fill_paints(last_fill(shot), 800, 500));
+    shot_free(shot);
+
+    /* A hook back along its own line, where the end is near the line a moment
+     * before, doesn't join it up into a shape. */
+    Shot *hook = shot_new();
+    Stroke *line = shot_begin_stroke(hook, 400, 500);
+
+    stroke_add_point(line, 800, 500);
+    stroke_add_point(line, 800, 520);
+    stroke_add_point(line, 700, 520);
+    g_assert_true(shot_fill(hook, (Point){ 600, 600 }, 0x1e88e5, 12));
+    g_assert_true(fill_paints(last_fill(hook), 100, 100));
+    shot_free(hook);
+}
+
+static void test_filling_with_reach_changes_no_lines(void)
+{
+    Shot *shot = shot_new();
+
+    draw_house(shot, 3);
+    guint strokes = shot_current_drawing(shot)->strokes->len;
+    Stroke *house = g_ptr_array_index(shot_current_drawing(shot)->strokes, 1);
+    guint points = house->points->len;
+
+    shot_fill(shot, (Point){ 700, 600 }, 0x6d4c41, 24);
+    g_assert_cmpuint(shot_current_drawing(shot)->strokes->len, ==, strokes);
+    g_assert_cmpuint(house->points->len, ==, points);
+    shot_free(shot);
+}
+
 static void test_fill_is_one_undo(void)
 {
     Shot *shot = shot_new();
@@ -3177,7 +3302,7 @@ static void test_fill_is_one_undo(void)
     draw_square(shot, 400, 300, 800, 700);
     guint64 before = shot_edit_state(shot);
 
-    shot_fill(shot, (Point){ 600, 500 }, 0xe53935);
+    shot_fill(shot, (Point){ 600, 500 }, 0xe53935, 0);
     g_assert_cmpuint(shot_edit_state(shot), !=, before);
 
     g_assert_true(shot_undo(shot));
@@ -3199,7 +3324,7 @@ static void test_a_new_edit_after_undoing_a_fill_forgets_it(void)
     Shot *shot = shot_new();
 
     draw_square(shot, 400, 300, 800, 700);
-    shot_fill(shot, (Point){ 600, 500 }, 0xe53935);
+    shot_fill(shot, (Point){ 600, 500 }, 0xe53935, 0);
     shot_undo(shot);
     shot_begin_stroke(shot, 1, 1);
     g_assert_false(shot_can_redo(shot));
@@ -3211,8 +3336,8 @@ static void test_refilling_paints_a_new_colour_over_the_old(void)
     Shot *shot = shot_new();
 
     draw_square(shot, 400, 300, 800, 700);
-    shot_fill(shot, (Point){ 600, 500 }, 0xe53935);
-    shot_fill(shot, (Point){ 600, 500 }, 0x1e88e5);
+    shot_fill(shot, (Point){ 600, 500 }, 0xe53935, 0);
+    shot_fill(shot, (Point){ 600, 500 }, 0x1e88e5, 0);
 
     GPtrArray *fills = shot_current_drawing(shot)->fills;
 
@@ -3229,7 +3354,7 @@ static void test_fill_only_counts_and_changes_the_drawing_it_is_on(void)
 
     draw_square(shot, 400, 300, 800, 700);
     shot_add_drawing(shot); /* a blank one: nothing to stop the colour spreading */
-    g_assert_true(shot_fill(shot, (Point){ 600, 500 }, 0xe53935));
+    g_assert_true(shot_fill(shot, (Point){ 600, 500 }, 0xe53935, 0));
     g_assert_true(fill_paints(last_fill(shot), 100, 100));
     g_assert_true(fill_paints(last_fill(shot), 600, 500));
     g_assert_cmpuint(((Drawing *)g_ptr_array_index(shot->drawings, 0))->fills->len, ==, 0);
@@ -3242,7 +3367,7 @@ static void test_fill_only_counts_and_changes_the_drawing_it_is_on(void)
     shot_add_level(shot);
     draw_square(shot, 400, 300, 800, 700);
     shot_select_level(shot, 0);
-    g_assert_true(shot_fill(shot, (Point){ 600, 500 }, 0xe53935));
+    g_assert_true(shot_fill(shot, (Point){ 600, 500 }, 0xe53935, 0));
     g_assert_true(fill_paints(last_fill(shot), 100, 100));
     shot_free(shot);
 }
@@ -3253,7 +3378,7 @@ static void test_a_locked_level_cannot_be_filled(void)
 
     draw_square(shot, 400, 300, 800, 700);
     shot_set_level_locked(shot, 0, TRUE);
-    g_assert_false(shot_fill(shot, (Point){ 600, 500 }, 0xe53935));
+    g_assert_false(shot_fill(shot, (Point){ 600, 500 }, 0xe53935, 0));
     g_assert_cmpuint(shot_current_drawing(shot)->fills->len, ==, 0);
     shot_free(shot);
 }
@@ -3263,7 +3388,7 @@ static void test_the_eraser_leaves_fills_alone(void)
     Shot *shot = shot_new();
 
     draw_square(shot, 400, 300, 800, 700);
-    shot_fill(shot, (Point){ 600, 500 }, 0xe53935);
+    shot_fill(shot, (Point){ 600, 500 }, 0xe53935, 0);
     shot_begin_erase(shot);
     g_assert_true(shot_erase(shot, (Point){ 400, 500 }, (Point){ 400, 500 }, 20));
     g_assert_cmpuint(shot_current_drawing(shot)->fills->len, ==, 1);
@@ -3279,7 +3404,7 @@ static void test_fill_is_painted_under_the_pencil(void)
     Shot *shot = shot_new();
 
     draw_square(shot, 400, 300, 800, 700);
-    shot_fill(shot, (Point){ 600, 500 }, 0xe53935);
+    shot_fill(shot, (Point){ 600, 500 }, 0xe53935, 0);
 
     cairo_t *cr = cairo_create(surface);
     render_shot(cr, &rect, shot, TRUE, NULL, 1.0);
@@ -3329,7 +3454,7 @@ static void test_light_box_shows_over_the_colour_but_not_its_colours(void)
     Shot *shot = shot_on_twos(2);
 
     draw_square(shot, 400, 300, 800, 700);
-    shot_fill(shot, (Point){ 600, 500 }, 0xe53935);
+    shot_fill(shot, (Point){ 600, 500 }, 0xe53935, 0);
     shot_go_to(shot, 1);
     draw_square(shot, 900, 300, 1300, 700);
 
@@ -3484,6 +3609,11 @@ int main(int argc, char **argv)
     g_test_add_func("/fill/hole", test_fill_between_two_shapes_leaves_the_inner_one_alone);
     g_test_add_func("/fill/gaps", test_fill_closes_small_gaps_but_leaks_through_big_ones);
     g_test_add_func("/fill/curve", test_fill_follows_a_curve_in_one_piece);
+    g_test_add_func("/fill/house", test_fill_closes_a_house_that_stops_short_of_the_ground);
+    g_test_add_func("/fill/wide-gap", test_a_gap_wider_than_the_reach_still_lets_the_colour_out);
+    g_test_add_func("/fill/join-lines", test_a_line_joins_the_middle_of_another_and_the_end_of_another);
+    g_test_add_func("/fill/loop-and-hook", test_a_loop_that_nearly_closes_counts_as_closed_but_a_hook_does_not_join_itself);
+    g_test_add_func("/fill/no-new-lines", test_filling_with_reach_changes_no_lines);
     g_test_add_func("/fill/undo", test_fill_is_one_undo);
     g_test_add_func("/fill/undo-clears-redo", test_a_new_edit_after_undoing_a_fill_forgets_it);
     g_test_add_func("/fill/refill", test_refilling_paints_a_new_colour_over_the_old);

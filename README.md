@@ -127,9 +127,13 @@ pencil, and beeps. One drag is one undo. `E` again goes back to the pencil.
 The ten colours under the paper are the palette. Picking one switches to **Fill** (or press
 `F`), and clicking inside a shape the pencil lines close pours that colour into it. The colour
 fills the whole shape, to the middle of the lines around it, and sits under the pencil lines, so
-the lines stay on top whatever the colour. A gap in the lines is closed if it is less than a few
-paper units wide; a wider one lets the colour out into the rest of the paper, which undo takes
-back, and the way to find the gap. A shape drawn inside another is left out of the outer one's
+the lines stay on top whatever the colour. A line that stops short of another, such as the
+walls of a house a few pixels above the ground line, counts as meeting it if the gap is about ten
+pixels on the screen or less (the same on screen at any window size, so more paper units when the
+paper is shown small). That is only for working out the shape: nothing is drawn across the gap.
+A wider gap lets the colour out into the rest of the paper, which undo takes back, and the way to
+find the gap. Only the free ends of lines are joined this way, so two lines that run side by side
+are never joined to each other, and a line's own bends and hooks near its end don't join it up. A shape drawn inside another is left out of the outer one's
 colour. Only the lines of the drawing and level you are on count, and the colour goes on that
 drawing alone. Clicking on a line itself beeps and does nothing, as it does on a hidden or locked
 level. Filling a shape again paints the new colour over the old, one undo each. The eraser rubs

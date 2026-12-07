@@ -1029,11 +1029,11 @@ gboolean shot_erase(Shot *shot, Point from, Point to, double radius)
     return TRUE;
 }
 
-gboolean shot_fill(Shot *shot, Point seed, guint32 rgb)
+gboolean shot_fill(Shot *shot, Point seed, guint32 rgb, double gap)
 {
     if (shot_is_locked(shot))
         return FALSE;
-    Fill *fill = fill_trace(shot_current_drawing(shot), seed, rgb);
+    Fill *fill = fill_trace(shot_current_drawing(shot), seed, rgb, gap);
 
     if (fill == NULL)
         return FALSE;

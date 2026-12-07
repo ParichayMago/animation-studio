@@ -270,10 +270,11 @@ gboolean shot_erase(Shot *shot, Point from, Point to, double radius);
 /* Paints the closed shape the pencil lines of the current drawing make around
  * the point seed with the colour rgb (0xRRGGBB), under the lines. The shape is
  * wherever can be reached from seed without crossing a line, so a gap in the
- * lines lets the colour out into the rest of the paper. Only this drawing's own
+ * lines lets the colour out into the rest of the paper. A line that ends no more
+ * than gap paper units short of another counts as meeting it (see fill_trace). Only this drawing's own
  * lines count, not the other levels'. Can be undone. Returns FALSE, doing
  * nothing, if seed is off the paper or on a line, or if the level is locked. */
-gboolean shot_fill(Shot *shot, Point seed, guint32 rgb);
+gboolean shot_fill(Shot *shot, Point seed, guint32 rgb, double gap);
 
 gboolean shot_can_undo(const Shot *shot);
 gboolean shot_can_redo(const Shot *shot);

@@ -746,8 +746,8 @@ static Shot *make_painted_shot(void)
     stroke_add_point(inner, 700, 400);
     stroke_add_point(inner, 600, 600);
     stroke_add_point(inner, 500, 400);
-    shot_fill(shot, (Point){ 450, 350 }, 0xe53935);
-    shot_fill(shot, (Point){ 600, 450 }, 0x0000ff);
+    shot_fill(shot, (Point){ 450, 350 }, 0xe53935, 0);
+    shot_fill(shot, (Point){ 600, 450 }, 0x0000ff, 0);
     shot_add_drawing(shot); /* nothing painted on this one */
     return shot;
 }

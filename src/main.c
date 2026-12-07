@@ -30,6 +30,10 @@ static const struct {
 };
 #define PALETTE_SIZE G_N_ELEMENTS(PALETTE)
 
+/* A line that stops this many screen pixels short of another, or fewer, counts as
+ * meeting it when filling. */
+#define FILL_GAP_PIXELS 10.0
+
 typedef struct {
     Shot *shot;
     char *path;        /* where the shot is saved, or NULL if it never has been */
@@ -479,7 +483,9 @@ static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
     }
 
     if (app->tool == TOOL_FILL) {
-        if (!shot_fill(app->shot, (Point){ px, py }, PALETTE[app->colour].rgb)) {
+        /* A gap the same size on the screen whatever size the window is. */
+        if (!shot_fill(app->shot, (Point){ px, py }, PALETTE[app->colour].rgb,
+                       FILL_GAP_PIXELS / rect.scale)) {
             /* On a line, or nothing to pour into. */
             beep(app);
             return TRUE;

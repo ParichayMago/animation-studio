@@ -24,7 +24,82 @@ enum { EAST, SOUTH, WEST, NORTH };
 static const int STEP_X[4] = { 1, 0, -1, 0 };
 static const int STEP_Y[4] = { 0, 1, 0, -1 };
 
-static guint8 *draw_walls(const Drawing *drawing)
+static double distance_to_segment(Point p, Point a, Point b, Point *nearest)
+{
+    double dx = b.x - a.x;
+    double dy = b.y - a.y;
+    double length2 = dx * dx + dy * dy;
+    double t = length2 > 0 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / length2 : 0;
+
+    t = CLAMP(t, 0, 1);
+    nearest->x = a.x + dx * t;
+    nearest->y = a.y + dy * t;
+    return hypot(p.x - nearest->x, p.y - nearest->y);
+}
+
+/* Draws a wall from each free end of a stroke to the nearest line within reach, so
+ * a line that stops a little short of another counts as joining it. Reach is the
+ * gap left between the lines as they are drawn, plus their width. A stroke's own
+ * line only counts further back than a few reaches, so a bend or a wobble near its
+ * end isn't taken for something to join, but a loop that nearly closes is. */
+static void bridge_gaps(cairo_t *cr, const Drawing *drawing, double gap)
+{
+    double reach = gap + FILL_LINE_WIDTH;
+    double own_skip = 4 * reach;
+
+    for (guint s = 0; s < drawing->strokes->len; s++) {
+        const Stroke *stroke = g_ptr_array_index(drawing->strokes, s);
+        const Point *pts = (const Point *)stroke->points->data;
+        guint n = stroke->points->len;
+
+        if (n < 2)
+            continue;
+        double *along = g_new(double, n); /* length of the line up to each point */
+
+        along[0] = 0;
+        for (guint i = 1; i < n; i++)
+            along[i] = along[i - 1] + hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+
+        for (int end = 0; end < 2; end++) {
+            Point from = end == 0 ? pts[0] : pts[n - 1];
+            Point best = { 0, 0 };
+            double best_distance = reach;
+            gboolean found = FALSE;
+
+            for (guint t = 0; t < drawing->strokes->len; t++) {
+                const Stroke *other = g_ptr_array_index(drawing->strokes, t);
+                const Point *q = (const Point *)other->points->data;
+                guint m = other->points->len;
+
+                for (guint i = 0; i < (m > 1 ? m - 1 : m); i++) {
+                    if (t == s) {
+                        double back = end == 0 ? along[i] : along[n - 1] - along[i + 1];
+
+                        if (back < own_skip)
+                            continue;
+                    }
+                    Point at;
+                    double d = distance_to_segment(from, q[i], q[m > 1 ? i + 1 : i], &at);
+
+                    if (d < best_distance) {
+                        best_distance = d;
+                        best = at;
+                        found = TRUE;
+                    }
+                }
+            }
+            /* Lines already this close run together without help. */
+            if (found && best_distance > FILL_LINE_WIDTH) {
+                cairo_move_to(cr, from.x, from.y);
+                cairo_line_to(cr, best.x, best.y);
+                cairo_stroke(cr);
+            }
+        }
+        g_free(along);
+    }
+}
+
+static guint8 *draw_walls(const Drawing *drawing, double gap)
 {
     cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_A8, GRID_W, GRID_H);
     cairo_t *cr = cairo_create(surface);
@@ -47,6 +122,7 @@ static guint8 *draw_walls(const Drawing *drawing)
             cairo_line_to(cr, pts[i].x, pts[i].y);
         cairo_stroke(cr);
     }
+    bridge_gaps(cr, drawing, gap);
     cairo_destroy(cr);
     cairo_surface_flush(surface);
 
@@ -310,13 +386,13 @@ static void trace_outline(const guint8 *mask, Fill *fill)
     g_free(edges);
 }
 
-Fill *fill_trace(const Drawing *drawing, Point seed, guint32 rgb)
+Fill *fill_trace(const Drawing *drawing, Point seed, guint32 rgb, double gap)
 {
     if (!(seed.x >= 0 && seed.y >= 0 && seed.x < GRID_W && seed.y < GRID_H))
         return NULL;
     int seed_x = (int)seed.x;
     int seed_y = (int)seed.y;
-    guint8 *walls = draw_walls(drawing);
+    guint8 *walls = draw_walls(drawing, gap);
 
     if (walls[seed_y * GRID_W + seed_x]) {
         g_free(walls);
