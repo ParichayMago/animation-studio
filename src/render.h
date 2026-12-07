@@ -1,0 +1,34 @@
+#ifndef ANIMATION_STUDIO_RENDER_H
+#define ANIMATION_STUDIO_RENDER_H
+
+#include <cairo.h>
+
+#include "shot.h"
+
+/* Where the paper sits inside an area of the given size: as large as fits,
+ * centred, keeping 4:3. scale converts paper units to area pixels. */
+typedef struct {
+    double x;
+    double y;
+    double width;
+    double height;
+    double scale;
+} PaperRect;
+
+PaperRect paper_rect_fit(double area_width, double area_height);
+
+void paper_to_area(const PaperRect *rect, double px, double py, double *ax, double *ay);
+void area_to_paper(const PaperRect *rect, double ax, double ay, double *px, double *py);
+
+/* Paints the desk background, the sheet of paper and every stroke of drawing. */
+void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing);
+
+/* Paints one pencil segment, in paper units, onto an already-rendered sheet.
+ * Use it to extend a stroke as it is drawn without repainting the rest. */
+void render_pencil_segment(cairo_t *cr, const PaperRect *rect, Point from, Point to);
+
+/* Area pixels a segment can touch, for limiting redraws. */
+void pencil_segment_extent(const PaperRect *rect, Point from, Point to,
+                           int *x, int *y, int *width, int *height);
+
+#endif
