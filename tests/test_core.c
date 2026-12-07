@@ -1990,7 +1990,7 @@ static void test_every_level_shows_on_the_paper(void)
     int free_x = (int)(rect.x + 1200);
 
     cairo_t *cr = cairo_create(surface);
-    render_shot(cr, &rect, shot, TRUE, NULL);
+    render_shot(cr, &rect, shot, TRUE, NULL, 1.0);
     cairo_destroy(cr);
     cairo_surface_flush(surface);
     int paper = brightness(pixel_at(surface, free_x, paper_y));
@@ -2002,7 +2002,7 @@ static void test_every_level_shows_on_the_paper(void)
     /* On the next drawing of the ball, the ground is still there. */
     shot_select_frame(shot, 2);
     cr = cairo_create(surface);
-    render_shot(cr, &rect, shot, TRUE, NULL);
+    render_shot(cr, &rect, shot, TRUE, NULL, 1.0);
     cairo_destroy(cr);
     cairo_surface_flush(surface);
     g_assert_cmpint(brightness(pixel_at(surface, free_x, ground_y)), <, 120);
@@ -2014,7 +2014,7 @@ static void test_every_level_shows_on_the_paper(void)
     shot_select_level(shot, 0);
     shot_select_frame(shot, 2);
     cr = cairo_create(surface);
-    render_shot(cr, &rect, shot, TRUE, NULL);
+    render_shot(cr, &rect, shot, TRUE, NULL, 1.0);
     cairo_destroy(cr);
     cairo_surface_flush(surface);
     g_assert_cmpint(brightness(pixel_at(surface, free_x, ground_y)), <, 120);
@@ -2023,7 +2023,7 @@ static void test_every_level_shows_on_the_paper(void)
     g_assert_cmpint(brightness(faint), >, 120);
 
     cr = cairo_create(surface);
-    render_shot(cr, &rect, shot, FALSE, NULL);
+    render_shot(cr, &rect, shot, FALSE, NULL, 1.0);
     cairo_destroy(cr);
     cairo_surface_flush(surface);
     g_assert_cmpint(brightness(pixel_at(surface, ball_one_x, paper_y)), ==, paper);
@@ -2039,14 +2039,14 @@ static void test_every_level_shows_on_the_paper(void)
     shot_select_frame(shot, 3);
     g_assert_cmpuint(xsheet_frame_count(shot), ==, 6);
     cr = cairo_create(surface);
-    render_shot(cr, &rect, shot, FALSE, NULL);
+    render_shot(cr, &rect, shot, FALSE, NULL, 1.0);
     cairo_destroy(cr);
     cairo_surface_flush(surface);
     g_assert_cmpint(brightness(pixel_at(surface, ball_two_x, paper_y)), <, 120);
     g_assert_cmpint(brightness(pixel_at(surface, free_x, ground_y)), ==, paper);
     shot_select_frame(shot, 1);
     cr = cairo_create(surface);
-    render_shot(cr, &rect, shot, FALSE, NULL);
+    render_shot(cr, &rect, shot, FALSE, NULL, 1.0);
     cairo_destroy(cr);
     cairo_surface_flush(surface);
     g_assert_cmpint(brightness(pixel_at(surface, free_x, ground_y)), <, 120);
@@ -2228,14 +2228,14 @@ static void test_the_background_lies_under_every_level_and_fits_the_paper(void)
     int ground_y = (int)(rect.y + 600);
 
     cr = cairo_create(surface);
-    render_shot(cr, &rect, shot, FALSE, NULL);
+    render_shot(cr, &rect, shot, FALSE, NULL, 1.0);
     cairo_destroy(cr);
     cairo_surface_flush(surface);
     int blank = brightness(pixel_at(surface, left_x, picture_y));
     g_assert_cmpint(blank, >, 230);
 
     cr = cairo_create(surface);
-    render_shot(cr, &rect, shot, FALSE, picture);
+    render_shot(cr, &rect, shot, FALSE, picture, 1.0);
     cairo_destroy(cr);
     cairo_surface_flush(surface);
     guint32 sky = pixel_at(surface, left_x, picture_y);
@@ -2251,6 +2251,238 @@ static void test_the_background_lies_under_every_level_and_fits_the_paper(void)
     /* Every level's lines are drawn over it at full strength. */
     g_assert_cmpint(brightness(pixel_at(surface, left_x, ground_y)), <, 120);
     g_assert_cmpint(brightness(pixel_at(surface, (int)(rect.x + 800), top_y)), <, 120);
+
+    shot_free(shot);
+    cairo_surface_destroy(picture);
+    cairo_surface_destroy(surface);
+}
+
+/* Hidden levels */
+
+static void test_hiding_a_level_can_be_undone(void)
+{
+    Shot *shot = shot_on_twos(2);
+    guint64 saved = shot_edit_state(shot);
+
+    shot_add_level(shot);
+    shot_forget_history(shot);
+    saved = shot_edit_state(shot);
+    g_assert_false(((Level *)g_ptr_array_index(shot->levels, 1))->hidden);
+    g_assert_false(shot_set_level_hidden(shot, 1, FALSE));
+    g_assert_false(shot_set_level_hidden(shot, 2, TRUE));
+
+    g_assert_true(shot_set_level_hidden(shot, 0, TRUE));
+    g_assert_true(((Level *)g_ptr_array_index(shot->levels, 0))->hidden);
+    g_assert_cmpuint(shot->level, ==, 1); /* the selection stays */
+    g_assert_cmpuint(shot_edit_state(shot), !=, saved);
+    g_assert_false(shot_set_level_hidden(shot, 0, TRUE));
+
+    g_assert_true(shot_undo(shot));
+    g_assert_false(((Level *)g_ptr_array_index(shot->levels, 0))->hidden);
+    g_assert_cmpuint(shot->level, ==, 1);
+    g_assert_cmpuint(shot_edit_state(shot), ==, saved);
+    g_assert_true(shot_redo(shot));
+    g_assert_true(((Level *)g_ptr_array_index(shot->levels, 0))->hidden);
+    g_assert_true(shot_set_level_hidden(shot, 0, FALSE));
+    g_assert_false(((Level *)g_ptr_array_index(shot->levels, 0))->hidden);
+    shot_free(shot);
+}
+
+static void test_a_hidden_level_keeps_its_drawings_and_column(void)
+{
+    Shot *shot = shot_on_twos(2);
+
+    shot_add_level(shot);
+    draw_line(shot_current_drawing(shot), 0, 0, 1, 1);
+    shot_set_level_hidden(shot, 1, TRUE);
+    assert_column(shot, 1, "1 1 1 1");
+    g_assert_cmpuint(shot_current_drawing(shot)->strokes->len, ==, 1);
+
+    /* Deleting the level and undoing brings it back hidden. */
+    g_assert_true(shot_delete_level(shot));
+    g_assert_true(shot_undo(shot));
+    g_assert_true(((Level *)g_ptr_array_index(shot->levels, 1))->hidden);
+    g_assert_true(shot_undo(shot)); /* shows it again */
+    g_assert_false(((Level *)g_ptr_array_index(shot->levels, 1))->hidden);
+    shot_free(shot);
+}
+
+static void test_playback_leaves_out_what_only_a_hidden_level_adds(void)
+{
+    Shot *shot = shot_on_twos(2); /* 4 frames */
+    guint first, last;
+
+    shot_add_level(shot);
+    shot_hold_more(shot, 0);
+    shot_hold_more(shot, 0); /* level 2 has 6 frames */
+    g_assert_true(shot_play_range(shot, &first, &last));
+    g_assert_cmpuint(last, ==, 5);
+
+    shot_set_level_hidden(shot, 1, TRUE);
+    g_assert_true(shot_play_range(shot, &first, &last));
+    g_assert_cmpuint(first, ==, 0);
+    g_assert_cmpuint(last, ==, 3);
+    /* The marks still span the whole sheet, for showing. */
+    g_assert_true(shot_mark_range(shot, &first, &last));
+    g_assert_cmpuint(last, ==, 5);
+    g_assert_cmpuint(xsheet_frame_count(shot), ==, 6);
+
+    /* Marks past the played frames are cut off; if none are left, nothing plays. */
+    shot_mark_last(shot, 5);
+    g_assert_true(shot_play_range(shot, &first, &last));
+    g_assert_cmpuint(last, ==, 3);
+    shot_clear_marks(shot);
+    shot_mark_first(shot, 4);
+    g_assert_false(shot_play_range(shot, &first, &last));
+    g_assert_true(shot_mark_range(shot, &first, &last));
+    g_assert_cmpuint(first, ==, 4);
+
+    shot_clear_marks(shot);
+    shot_set_level_hidden(shot, 1, FALSE);
+    shot_set_level_hidden(shot, 0, TRUE);
+    g_assert_true(shot_play_range(shot, &first, &last));
+    g_assert_cmpuint(last, ==, 5);
+    shot_free(shot);
+}
+
+static void test_playing_with_every_level_hidden_still_has_the_whole_sheet(void)
+{
+    Shot *shot = shot_on_twos(2);
+    guint first, last;
+
+    shot_add_level(shot);
+    shot_set_level_hidden(shot, 0, TRUE);
+    shot_set_level_hidden(shot, 1, TRUE);
+    g_assert_true(shot_play_range(shot, &first, &last));
+    g_assert_cmpuint(first, ==, 0);
+    g_assert_cmpuint(last, ==, 3);
+    shot_free(shot);
+}
+
+static void test_hidden_levels_are_left_off_the_paper(void)
+{
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1648, 1248);
+    PaperRect rect = paper_rect_fit(1648, 1248);
+    Shot *shot = shot_on_twos(2);
+
+    draw_line(g_ptr_array_index(shot->drawings, 0), 400, 0, 400, PAPER_HEIGHT);
+    draw_line(g_ptr_array_index(shot->drawings, 1), 400, 0, 400, PAPER_HEIGHT);
+    shot_add_level(shot);
+    draw_line(shot_current_drawing(shot), 0, 1000, PAPER_WIDTH, 1000);
+
+    int ground_y = (int)(rect.y + 1000);
+    int free_x = (int)(rect.x + 1200);
+    int ball_x = (int)(rect.x + 400);
+    int paper_y = (int)rect.y + 10;
+
+    cairo_t *cr = cairo_create(surface);
+    render_shot(cr, &rect, shot, TRUE, NULL, 1.0);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    int paper = brightness(pixel_at(surface, free_x, paper_y));
+    g_assert_cmpint(brightness(pixel_at(surface, free_x, ground_y)), <, 120);
+
+    /* Hiding the level that is not selected takes its lines away. */
+    shot_set_level_hidden(shot, 1, TRUE);
+    shot_select_level(shot, 0);
+    cr = cairo_create(surface);
+    render_shot(cr, &rect, shot, TRUE, NULL, 1.0);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    g_assert_cmpint(brightness(pixel_at(surface, free_x, ground_y)), ==, paper);
+    g_assert_cmpint(brightness(pixel_at(surface, ball_x, paper_y)), <, 120);
+
+    /* So does hiding the selected one, light box and all. */
+    shot_set_level_hidden(shot, 1, FALSE);
+    shot_set_level_hidden(shot, 0, TRUE);
+    shot_select_frame(shot, 2);
+    cr = cairo_create(surface);
+    render_shot(cr, &rect, shot, TRUE, NULL, 1.0);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    g_assert_cmpint(brightness(pixel_at(surface, ball_x, paper_y)), ==, paper);
+    g_assert_cmpint(brightness(pixel_at(surface, free_x, ground_y)), <, 120);
+
+    shot_free(shot);
+    cairo_surface_destroy(surface);
+}
+
+static void test_each_levels_header_has_an_eye(void)
+{
+    for (guint level = 0; level < 3; level++) {
+        XSheetRect eye = xsheet_header_eye_rect(level);
+
+        g_assert_cmpfloat(eye.x, >=, xsheet_column_x(level));
+        g_assert_cmpfloat(eye.x + eye.width, <=, xsheet_column_x(level + 1));
+        g_assert_cmpfloat(eye.y, >=, 0);
+        g_assert_cmpfloat(eye.y + eye.height, <=, XSHEET_HEADER_HEIGHT);
+
+        XSheetHeaderHit hit = xsheet_header_hit(3, eye.x + 2, eye.y + 2);
+        g_assert_cmpint(hit.level, ==, (int)level);
+        g_assert_true(hit.eye);
+        hit = xsheet_header_hit(3, xsheet_column_x(level) + 4, eye.y + 2);
+        g_assert_cmpint(hit.level, ==, (int)level);
+        g_assert_false(hit.eye);
+    }
+    XSheetRect eye = xsheet_header_eye_rect(1);
+    XSheetHeaderHit hit = xsheet_header_hit(3, 5, 5);
+    g_assert_cmpint(hit.level, ==, -1);
+    hit = xsheet_header_hit(3, eye.x + 2, XSHEET_HEADER_HEIGHT + 1);
+    g_assert_cmpint(hit.level, ==, -1);
+    g_assert_false(hit.eye);
+    hit = xsheet_header_hit(2, xsheet_column_x(2) + 5, 5);
+    g_assert_cmpint(hit.level, ==, -1);
+}
+
+static void test_the_background_can_be_washed_out_under_the_pencil(void)
+{
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1648, 1248);
+    PaperRect rect = paper_rect_fit(1648, 1248);
+    cairo_surface_t *picture = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 400, 300);
+    cairo_t *cr = cairo_create(picture);
+    cairo_set_source_rgb(cr, 0.2, 0.3, 0.9);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+
+    Shot *shot = shot_on_twos(1);
+    draw_line(shot_current_drawing(shot), 0, 600, PAPER_WIDTH, 600);
+    int x = (int)(rect.x + 400);
+    int sky_y = (int)(rect.y + 300);
+    int line_y = (int)(rect.y + 600);
+
+    cr = cairo_create(surface);
+    render_shot(cr, &rect, shot, FALSE, NULL, 1.0);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    guint32 paper = pixel_at(surface, x, sky_y);
+    int pencil = brightness(pixel_at(surface, x, line_y));
+
+    cr = cairo_create(surface);
+    render_shot(cr, &rect, shot, FALSE, picture, 1.0);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    guint32 full = pixel_at(surface, x, sky_y);
+    g_assert_cmpint(red(full), <, 60);
+
+    cr = cairo_create(surface);
+    render_shot(cr, &rect, shot, FALSE, picture, BACKGROUND_WASHED_OUT);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    guint32 washed = pixel_at(surface, x, sky_y);
+    /* A third of the picture's red over two thirds of the paper's. */
+    int expected = (int)(BACKGROUND_WASHED_OUT * red(full) + (1 - BACKGROUND_WASHED_OUT) * red(paper));
+    g_assert_cmpint(red(washed), >=, expected - 3);
+    g_assert_cmpint(red(washed), <=, expected + 3);
+    g_assert_cmpint(red(washed), >, red(full) + 100);
+    g_assert_cmpint(washed & 0xff, <, (paper & 0xff));
+    /* The pencil is as strong as ever. */
+    g_assert_cmpint(brightness(pixel_at(surface, x, line_y)), ==, pencil);
+
+    cr = cairo_create(surface);
+    render_shot(cr, &rect, shot, FALSE, picture, 0.0);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    g_assert_cmpint(pixel_at(surface, x, sky_y), ==, paper);
 
     shot_free(shot);
     cairo_surface_destroy(picture);
@@ -2355,6 +2587,15 @@ int main(int argc, char **argv)
     g_test_add_func("/background/not-a-level-edit", test_a_background_is_not_tied_to_a_level);
     g_test_add_func("/background/path", test_a_background_path_must_fit_on_a_line);
     g_test_add_func("/background/render", test_the_background_lies_under_every_level_and_fits_the_paper);
+
+    g_test_add_func("/hidden/undo", test_hiding_a_level_can_be_undone);
+    g_test_add_func("/hidden/keeps-content", test_a_hidden_level_keeps_its_drawings_and_column);
+    g_test_add_func("/hidden/playback", test_playback_leaves_out_what_only_a_hidden_level_adds);
+    g_test_add_func("/hidden/all-hidden", test_playing_with_every_level_hidden_still_has_the_whole_sheet);
+    g_test_add_func("/hidden/render", test_hidden_levels_are_left_off_the_paper);
+    g_test_add_func("/hidden/header-eye", test_each_levels_header_has_an_eye);
+
+    g_test_add_func("/background/wash", test_the_background_can_be_washed_out_under_the_pencil);
 
     return g_test_run();
 }

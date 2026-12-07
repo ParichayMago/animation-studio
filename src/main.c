@@ -38,6 +38,8 @@ typedef struct {
     gboolean background_missing;
 
     gboolean light_box; /* show the drawings before and after through the paper */
+    gboolean wash_background; /* paint the background faintly, so pencil lines show over it;
+                                 playback shows it as it is */
 
     gboolean playing;   /* the shot is playing at 24 frames a second */
     guint play_frame;   /* the frame being shown while playing */
@@ -110,18 +112,21 @@ static void update_title(App *app)
     char *range = NULL;
 
     if ((app->shot->mark_first >= 0 || app->shot->mark_last >= 0) &&
-        shot_play_range(app->shot, &first, &last))
+        shot_mark_range(app->shot, &first, &last))
         range = g_strdup_printf(" \u00b7 frames %u\u2013%u marked", first + 1, last + 1);
-    char *level = shot_level_count(app->shot) > 1
-                      ? g_strdup_printf("Level %u of %u \u00b7 ", app->shot->level + 1,
-                                        shot_level_count(app->shot))
+    gboolean hidden = ((const Level *)g_ptr_array_index(app->shot->levels, app->shot->level))->hidden;
+    char *level = shot_level_count(app->shot) > 1 || hidden
+                      ? g_strdup_printf("Level %u of %u%s \u00b7 ", app->shot->level + 1,
+                                        shot_level_count(app->shot), hidden ? " (hidden)" : "")
                       : g_strdup("");
-    char *subtitle = g_strdup_printf("%sDrawing %u of %u \u00b7 %u %s%s%s%s%s", level,
+    char *subtitle = g_strdup_printf("%sDrawing %u of %u \u00b7 %u %s%s%s%s%s%s", level,
                                      app->shot->current + 1, shot_count(app->shot), frames,
                                      frames == 1 ? "frame" : "frames", range ? range : "",
                                      app->playing ? " \u00b7 playing" : "",
                                      app->light_box ? "" : " \u00b7 light box off",
-                                     app->background_missing ? " \u00b7 background not found" : "");
+                                     app->background_missing ? " \u00b7 background not found" : "",
+                                     app->wash_background && !app->playing && app->shot->background != NULL
+                                         ? " \u00b7 background washed out" : "");
     g_free(level);
     g_free(range);
     gtk_header_bar_set_subtitle(GTK_HEADER_BAR(app->header), subtitle);
@@ -323,7 +328,8 @@ static void ensure_cache(App *app)
 
     PaperRect rect = canvas_paper_rect(app);
     cairo_t *cr = cairo_create(app->sheet_cache);
-    render_shot(cr, &rect, app->shot, app->light_box && !app->playing, app->background);
+    render_shot(cr, &rect, app->shot, app->light_box && !app->playing, app->background,
+                app->wash_background && !app->playing ? BACKGROUND_WASHED_OUT : 1.0);
     cairo_destroy(cr);
     app->cache_valid = TRUE;
 }
@@ -380,6 +386,11 @@ static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
     area_to_paper(&rect, event->x, event->y, &px, &py);
     if (px < 0 || py < 0 || px > PAPER_WIDTH || py > PAPER_HEIGHT)
         return FALSE;
+    if (((const Level *)g_ptr_array_index(app->shot->levels, app->shot->level))->hidden) {
+        /* Lines drawn on a level that isn't shown would be invisible. */
+        gdk_display_beep(gtk_widget_get_display(widget));
+        return TRUE;
+    }
 
     app->stroke = shot_begin_stroke(app->shot, px, py);
     update_title(app);
@@ -575,6 +586,7 @@ static void draw_xsheet_cell(GtkWidget *widget, cairo_t *cr, const Shot *shot, g
     double middle = x + XSHEET_DRAWING_WIDTH / 2.0;
     const Drawing *drawing = shot_level_drawing_at(shot, level, r->frame);
     gboolean selected = level == shot->level;
+    gboolean hidden = ((const Level *)g_ptr_array_index(shot->levels, level))->hidden;
     char *text;
 
     set_cell_color(cr, r->playhead, drawing != NULL, selected && drawing != NULL &&
@@ -623,6 +635,12 @@ static void draw_xsheet_cell(GtkWidget *widget, cairo_t *cr, const Shot *shot, g
         cairo_move_to(cr, x, row.y + row.height - 0.5);
         cairo_line_to(cr, x + XSHEET_COLUMN_WIDTH, row.y + row.height - 0.5);
         cairo_stroke(cr);
+    }
+    if (hidden) {
+        /* A hidden level's column fades into the desk. */
+        cairo_set_source_rgba(cr, 0.33, 0.34, 0.36, 0.55);
+        cairo_rectangle(cr, x, row.y, XSHEET_COLUMN_WIDTH, row.height);
+        cairo_fill(cr);
     }
 }
 
@@ -731,7 +749,7 @@ static gboolean on_xsheet_draw(GtkWidget *widget, cairo_t *cr, gpointer user_dat
 
     guint range_first = 0, range_last = 0;
     gboolean marked = (shot->mark_first >= 0 || shot->mark_last >= 0) &&
-                      shot_play_range(shot, &range_first, &range_last);
+                      shot_mark_range(shot, &range_first, &range_last);
 
     app->entry[app->entry_len] = '\0';
     for (int frame = first; frame <= last; frame++) {
@@ -749,6 +767,33 @@ static gboolean on_xsheet_draw(GtkWidget *widget, cairo_t *cr, gpointer user_dat
     return TRUE;
 }
 
+/* An eye in rect: open when the level shows, with a slash through it when it
+ * is hidden. */
+static void draw_eye(cairo_t *cr, XSheetRect rect, gboolean hidden)
+{
+    double cx = rect.x + rect.width / 2;
+    double cy = rect.y + rect.height / 2;
+    double w = rect.width / 2 - 2;
+    double h = rect.height / 4 + 1;
+
+    cairo_save(cr);
+    cairo_set_line_width(cr, 1.5);
+    cairo_set_source_rgb(cr, 0.12, 0.12, 0.14);
+    cairo_move_to(cr, cx - w, cy);
+    cairo_curve_to(cr, cx - w / 2, cy - 1.8 * h, cx + w / 2, cy - 1.8 * h, cx + w, cy);
+    cairo_curve_to(cr, cx + w / 2, cy + 1.8 * h, cx - w / 2, cy + 1.8 * h, cx - w, cy);
+    cairo_stroke(cr);
+    if (!hidden) {
+        cairo_arc(cr, cx, cy, h * 0.55, 0, 2 * G_PI);
+        cairo_fill(cr);
+    } else {
+        cairo_move_to(cr, cx - w, cy + h * 1.2);
+        cairo_line_to(cr, cx + w, cy - h * 1.2);
+        cairo_stroke(cr);
+    }
+    cairo_restore(cr);
+}
+
 static gboolean on_xsheet_header_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data)
 {
     App *app = user_data;
@@ -759,6 +804,7 @@ static gboolean on_xsheet_header_draw(GtkWidget *widget, cairo_t *cr, gpointer u
     for (guint level = 0; level < levels; level++) {
         double x = xsheet_column_x(level);
         gboolean selected = level == app->shot->level;
+        gboolean hidden = ((const Level *)g_ptr_array_index(app->shot->levels, level))->hidden;
         char *text = g_strdup_printf(selected ? "<b>Level %u</b>" : "Level %u", level + 1);
 
         if (selected)
@@ -767,10 +813,11 @@ static gboolean on_xsheet_header_draw(GtkWidget *widget, cairo_t *cr, gpointer u
             cairo_set_source_rgb(cr, 0.80, 0.81, 0.83);
         cairo_rectangle(cr, x, 0, XSHEET_COLUMN_WIDTH - 1, XSHEET_HEADER_HEIGHT - 1);
         cairo_fill(cr);
-        cairo_set_source_rgb(cr, 0.12, 0.12, 0.14);
-        draw_text_in(widget, cr, text, x, 0, XSHEET_COLUMN_WIDTH - 1, XSHEET_HEADER_HEIGHT - 1,
-                     FALSE);
+        cairo_set_source_rgb(cr, hidden ? 0.45 : 0.12, hidden ? 0.46 : 0.12, hidden ? 0.50 : 0.14);
+        draw_text_in(widget, cr, text, x, 0, XSHEET_COLUMN_WIDTH - XSHEET_EYE_WIDTH - 4,
+                     XSHEET_HEADER_HEIGHT - 1, FALSE);
         g_free(text);
+        draw_eye(cr, xsheet_header_eye_rect(level), hidden);
     }
     return TRUE;
 }
@@ -785,9 +832,18 @@ static gboolean on_xsheet_header_button_press(GtkWidget *widget, GdkEventButton 
         return FALSE;
 
     stop_playback(app);
-    int level = xsheet_level_at(shot_level_count(app->shot), event->x);
-    if (level >= 0 && shot_select_level(app->shot, (guint)level))
+    XSheetHeaderHit hit = xsheet_header_hit(shot_level_count(app->shot), event->x, event->y);
+
+    if (hit.level < 0)
+        return TRUE;
+    if (hit.eye) {
+        const Level *level = g_ptr_array_index(app->shot->levels, (guint)hit.level);
+
+        if (shot_set_level_hidden(app->shot, (guint)hit.level, !level->hidden))
+            show_current_drawing(app);
+    } else if (shot_select_level(app->shot, (guint)hit.level)) {
         show_current_drawing(app);
+    }
     return TRUE;
 }
 
@@ -853,6 +909,23 @@ static void on_delete_level(GSimpleAction *action, GVariant *parameter, gpointer
     stop_playback(app);
     if (shot_delete_level(app->shot))
         show_current_drawing(app);
+}
+
+static void toggle_level_visibility(App *app)
+{
+    const Level *level = g_ptr_array_index(app->shot->levels, app->shot->level);
+
+    stop_playback(app);
+    if (shot_set_level_hidden(app->shot, app->shot->level, !level->hidden))
+        show_current_drawing(app);
+}
+
+static void on_toggle_level_visibility(GSimpleAction *action, GVariant *parameter,
+                                       gpointer user_data)
+{
+    (void)action;
+    (void)parameter;
+    toggle_level_visibility(user_data);
 }
 
 static void on_add_level_clicked(GtkButton *button, gpointer user_data)
@@ -1278,6 +1351,7 @@ static GtkWidget *edit_menu_button(void)
     GMenu *level = g_menu_new();
     g_menu_append(level, "Add _Level", "win.add-level");
     g_menu_append(level, "Delete L_evel", "win.delete-level");
+    g_menu_append(level, "Hide or Sho_w Level", "win.toggle-level-visibility");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(level));
     g_object_unref(level);
     GtkWidget *button = menu_button("Edit", menu);
@@ -1468,6 +1542,17 @@ static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
                                                                       : app->twos_button),
                                      TRUE);
         return TRUE;
+    case GDK_KEY_b:
+    case GDK_KEY_B:
+        app->wash_background = !app->wash_background;
+        app->cache_valid = FALSE;
+        update_title(app);
+        gtk_widget_queue_draw(app->canvas);
+        return TRUE;
+    case GDK_KEY_h:
+    case GDK_KEY_H:
+        toggle_level_visibility(app);
+        return TRUE;
     case GDK_KEY_o:
     case GDK_KEY_O:
         app->light_box = !app->light_box;
@@ -1509,6 +1594,7 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { .name = "set-background", .activate = on_set_background },
         { .name = "remove-background", .activate = on_remove_background },
         { .name = "reload-background", .activate = on_reload_background },
+        { .name = "toggle-level-visibility", .activate = on_toggle_level_visibility },
         { .name = "add-level", .activate = on_add_level },
         { .name = "delete-level", .activate = on_delete_level },
         { .name = "delete-frame", .activate = on_delete_frame },
@@ -1638,7 +1724,9 @@ static void create_window(App *app, GtkApplication *gtk_app)
     app->xsheet_header = gtk_drawing_area_new();
     gtk_widget_add_events(app->xsheet_header, GDK_BUTTON_PRESS_MASK);
     gtk_widget_set_tooltip_text(app->xsheet_header,
-                                "Click a level to draw on it and edit its column");
+                                "Click a level to draw on it and edit its column\n"
+                                "Click its eye, or press H, to hide the level or show it again; "
+                                "a hidden level isn't shown on the paper or played");
     g_signal_connect(app->xsheet_header, "draw", G_CALLBACK(on_xsheet_header_draw), app);
     g_signal_connect(app->xsheet_header, "button-press-event",
                      G_CALLBACK(on_xsheet_header_button_press), app);

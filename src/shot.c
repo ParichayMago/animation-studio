@@ -12,12 +12,14 @@ typedef enum {
     EDIT_ADD_LEVEL,
     EDIT_DELETE_LEVEL,
     EDIT_SET_BACKGROUND,
+    EDIT_SET_LEVEL_HIDDEN,
 } EditKind;
 
 /* Edits to the shot as a whole rather than to the selected level. */
 static gboolean edit_is_shot_wide(EditKind kind)
 {
-    return kind == EDIT_ADD_LEVEL || kind == EDIT_DELETE_LEVEL || kind == EDIT_SET_BACKGROUND;
+    return kind == EDIT_ADD_LEVEL || kind == EDIT_DELETE_LEVEL || kind == EDIT_SET_BACKGROUND ||
+           kind == EDIT_SET_LEVEL_HIDDEN;
 }
 
 typedef struct {
@@ -405,15 +407,37 @@ gboolean shot_clear_marks(Shot *shot)
     return marked;
 }
 
-gboolean shot_play_range(const Shot *shot, guint *first, guint *last)
+/* The frames between the marks, within the first `count` frames. */
+static gboolean range_within(const Shot *shot, guint count, guint *first, guint *last)
 {
-    guint count = shot_frame_count(shot);
-
     if (count == 0)
         return FALSE;
     *first = shot->mark_first >= 0 ? (guint)shot->mark_first : 0;
-    *last = shot->mark_last >= 0 ? (guint)shot->mark_last : count - 1;
-    return TRUE;
+    *last = shot->mark_last >= 0 ? MIN((guint)shot->mark_last, count - 1) : count - 1;
+    return *first <= *last;
+}
+
+gboolean shot_mark_range(const Shot *shot, guint *first, guint *last)
+{
+    return range_within(shot, shot_frame_count(shot), first, last);
+}
+
+gboolean shot_play_range(const Shot *shot, guint *first, guint *last)
+{
+    guint count = 0;
+    gboolean any_shown = FALSE;
+
+    for (guint i = 0; i < shot->levels->len; i++) {
+        const Level *level = g_ptr_array_index(shot->levels, i);
+
+        if (!level->hidden) {
+            any_shown = TRUE;
+            count = MAX(count, level->frames->len);
+        }
+    }
+    if (!any_shown)
+        count = shot_frame_count(shot);
+    return range_within(shot, count, first, last);
 }
 
 void shot_reset_view(Shot *shot)
@@ -558,6 +582,19 @@ gboolean shot_set_background(Shot *shot, const char *path)
 
     shot->background = g_strdup(path);
     record_edit(shot, (Edit){ .kind = EDIT_SET_BACKGROUND, .removed = old });
+    return TRUE;
+}
+
+gboolean shot_set_level_hidden(Shot *shot, guint level, gboolean hidden)
+{
+    if (level >= shot->levels->len)
+        return FALSE;
+    Level *l = g_ptr_array_index(shot->levels, level);
+
+    if (l->hidden == (hidden != FALSE))
+        return FALSE;
+    l->hidden = hidden != FALSE;
+    record_edit(shot, (Edit){ .kind = EDIT_SET_LEVEL_HIDDEN, .level = level });
     return TRUE;
 }
 
@@ -740,6 +777,13 @@ static void swap_background(Shot *shot, Edit *edit)
     edit->removed = shown;
 }
 
+static void flip_hidden(Shot *shot, const Edit *edit)
+{
+    Level *level = g_ptr_array_index(shot->levels, edit->level);
+
+    level->hidden = !level->hidden;
+}
+
 /* Edits are undone newest first, so everything is as it was just after the
  * edit: an added stroke is the last one on its drawing, an added or deleted
  * drawing's index is where it was added or deleted, and frames are where the
@@ -782,6 +826,9 @@ static gboolean undo_one(Shot *shot)
         break;
     case EDIT_SET_BACKGROUND:
         swap_background(shot, &edit);
+        break;
+    case EDIT_SET_LEVEL_HIDDEN:
+        flip_hidden(shot, &edit);
         break;
     case EDIT_ADD_LEVEL:
         edit.removed = take_level(shot, edit.level, edit.level - 1);
@@ -843,6 +890,9 @@ static void redo_one(Shot *shot)
         break;
     case EDIT_SET_BACKGROUND:
         swap_background(shot, &edit);
+        break;
+    case EDIT_SET_LEVEL_HIDDEN:
+        flip_hidden(shot, &edit);
         break;
     case EDIT_ADD_LEVEL:
         put_level(shot, edit.level, edit.removed);

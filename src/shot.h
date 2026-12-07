@@ -37,6 +37,11 @@ typedef struct {
     GPtrArray *frames; /* of Drawing*, not owned */
 
     guint current; /* the drawing last on, kept while another level is selected */
+
+    /* A hidden level isn't painted on the paper, while editing or playing the
+     * shot, and playback runs only as long as the levels that aren't hidden. Its
+     * drawings and column are kept. */
+    gboolean hidden;
 } Level;
 
 typedef struct {
@@ -112,6 +117,11 @@ Level *shot_add_level(Shot *shot);
  * undone. Returns FALSE, doing nothing, if it already is, or if path is empty or
  * has a line break in it, which a shot file can't hold. */
 gboolean shot_set_background(Shot *shot, const char *path);
+
+/* Hides a level, or shows it again. Can be undone, and doesn't change which
+ * level is selected. Returns FALSE, doing nothing, if there is no such level or
+ * it is already so. */
+gboolean shot_set_level_hidden(Shot *shot, guint level, gboolean hidden);
 
 /* Removes the selected level with its drawings and column; the level now at its
  * place, or else the one below, is selected. Can be undone. Returns FALSE,
@@ -192,9 +202,14 @@ gboolean shot_mark_first(Shot *shot, guint frame);
 gboolean shot_mark_last(Shot *shot, guint frame);
 gboolean shot_clear_marks(Shot *shot);
 
-/* The frames playback loops over: those between the marks, counting a missing
- * mark as the start or end of the sheet. Returns FALSE if the sheet has no
- * frames. */
+/* The frames the marks span, counting a missing mark as the start or end of the
+ * sheet. Returns FALSE if the sheet has no frames. */
+gboolean shot_mark_range(const Shot *shot, guint *first, guint *last);
+
+/* The frames playback loops over: those between the marks, as shot_mark_range
+ * gives them, but only as far as the longest level that isn't hidden (the
+ * longest of all, if every level is hidden). Returns FALSE if that leaves no
+ * frames to play. */
 gboolean shot_play_range(const Shot *shot, guint *first, guint *last);
 
 /* Goes to the first drawing of the first level and the first frame showing it,

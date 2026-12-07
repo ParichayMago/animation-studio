@@ -135,7 +135,7 @@ void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
 }
 
 /* Paints the picture as large as fits on the paper, centred, keeping its shape. */
-static void render_background(cairo_t *cr, cairo_surface_t *picture)
+static void render_background(cairo_t *cr, cairo_surface_t *picture, double strength)
 {
     double width = cairo_image_surface_get_width(picture);
     double height = cairo_image_surface_get_height(picture);
@@ -149,12 +149,12 @@ static void render_background(cairo_t *cr, cairo_surface_t *picture)
     cairo_scale(cr, scale, scale);
     cairo_set_source_surface(cr, picture, 0, 0);
     cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
-    cairo_paint(cr);
+    cairo_paint_with_alpha(cr, CLAMP(strength, 0.0, 1.0));
     cairo_restore(cr);
 }
 
 void render_shot(cairo_t *cr, const PaperRect *rect, const Shot *shot, gboolean light_box,
-                 cairo_surface_t *background)
+                 cairo_surface_t *background, double background_strength)
 {
     cairo_save(cr);
 
@@ -164,8 +164,10 @@ void render_shot(cairo_t *cr, const PaperRect *rect, const Shot *shot, gboolean 
 
     enter_paper(cr, rect);
     if (background != NULL)
-        render_background(cr, background);
+        render_background(cr, background, background_strength);
     for (guint level = 0; level < shot_level_count(shot); level++) {
+        if (((const Level *)g_ptr_array_index(shot->levels, level))->hidden)
+            continue;
         if (level == shot->level)
             render_level(cr, shot_current_drawing(shot),
                          light_box ? shot_previous_drawing(shot) : NULL,

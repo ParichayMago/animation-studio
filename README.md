@@ -23,6 +23,8 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | Click **Add Level**, or **Edit** → **Add Level** | Add a level above this one, with its own drawings and its own column on the sheet |
 | Click a level's name above the sheet, or a cell in its column; `Page Up` / `Page Down` | Pick the level above / below to draw on |
 | **Edit** → **Delete Level**      | Delete the level you are on, with its drawings and column |
+| Click the eye in a level's header, or `H`, or **Edit** → **Hide or Show Level** | Hide the level you are on (or the one whose eye it is), or show it again |
+| `B`                              | Wash the background out to about a third while you draw, and bring it back for checking |
 | **Edit** → **Set Background…**   | Pick a PNG to sit under all the levels, fitted to the paper |
 | **Edit** → **Reload Background** / **Remove Background** | Read the picture again after painting over it / take it away |
 | `←` or `,`                       | Go to the previous drawing              |
@@ -140,8 +142,18 @@ end of the column you are on holds that column's last drawing on the frames in
 between. Marks for playback are rows, and play every level; they move with
 the frames of the column you edit.
 
-`Ctrl+Z` undoes adding and deleting levels like any other edit, and goes to
-the level the edit was on. Deleting a level takes you to the level that was
+A level can be hidden with the eye in the corner of its header, or `H` for the level
+you are on, and shown again the same way. A hidden level isn't painted on the paper,
+whether you are drawing or playing, and its column on the sheet fades. Nothing is
+thrown away: its drawings and column are kept and saved with the shot, hidden. Playback
+also runs only as long as the levels that aren't hidden, so a long hidden column
+doesn't add blank frames at the end (the marks still show on every row, and any
+marks past the end of what plays are cut off); if every level is hidden, the whole
+sheet plays. You can't draw on a hidden level, since the lines would be invisible;
+the pencil beeps, and the title bar says "(hidden)" until you show it.
+
+`Ctrl+Z` undoes adding, deleting and hiding levels like any other edit; undoing a
+stroke or other edit to a level goes to that level. Deleting a level takes you to the level that was
 above it, or the one below if it was the top one; a shot always keeps at least
 one level.
 
@@ -157,6 +169,12 @@ background is an edit like any other and can be undone. If the file has gone
 missing when the shot is opened, the title bar says "background not found" and
 the shot keeps its path, so putting the file back and choosing **Reload
 Background** is enough.
+
+Pencil lines can be hard to see over a busy picture, so `B` washes the background
+out to about a third of its strength, blended toward the blank paper, and `B` again
+brings it back; the title bar says "background washed out" while it is. This is
+only how the paper is shown, like the light box: it changes nothing in the shot,
+isn't saved, and can't be undone. Playback always shows the background as it is.
 
 A shot is saved as one `.shot` file wherever you choose. The title shows the
 file's name, with a `*` in front while there are unsaved changes; if you start

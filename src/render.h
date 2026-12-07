@@ -34,11 +34,16 @@ void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
  * level the drawing shot on the frame the sheet is on, if any. With light_box
  * the selected level's neighbouring drawings (as shot_previous_drawing and
  * shot_next_drawing give them) show faintly through the paper as in
- * render_sheet. The background, a picture the caller has loaded (or NULL), is
+ * render_sheet. Hidden levels are left out. The background, a picture the caller has loaded (or NULL), is
  * painted on the paper first, under every level, as large as fits on the paper
- * and centred, with its shape kept; any paper it doesn't reach stays blank. */
+ * and centred, with its shape kept; any paper it doesn't reach stays blank.
+ * background_strength, from 0 to 1, is how much of it shows against the paper. */
 void render_shot(cairo_t *cr, const PaperRect *rect, const Shot *shot, gboolean light_box,
-                 cairo_surface_t *background);
+                 cairo_surface_t *background, double background_strength);
+
+/* How strongly the background is painted when it is washed out so pencil lines
+ * show over it: about a third, the rest of the way to the blank paper. */
+#define BACKGROUND_WASHED_OUT 0.33
 
 /* Paints a small picture of drawing on its sheet, with no desk around it and
  * nothing showing through. Lines are kept thick enough to see. */

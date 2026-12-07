@@ -5,7 +5,7 @@
 #include <string.h>
 
 #define MAGIC "animation-studio-shot"
-#define VERSION 5
+#define VERSION 6
 
 /* Shots of format 2 gave every drawing a single run of frames, up to this long. */
 #define V2_MAX_HOLD 99
@@ -43,6 +43,8 @@ static char *shot_text(const Shot *shot, const char *dir)
         const Level *level = g_ptr_array_index(shot->levels, l);
 
         g_string_append_printf(out, "level %u drawings %u\n", l + 1, level->drawings->len);
+        if (level->hidden)
+            g_string_append(out, "hidden\n");
         for (guint d = 0; d < level->drawings->len; d++) {
             const Drawing *drawing = g_ptr_array_index(level->drawings, d);
             g_string_append_printf(out, "drawing %u strokes %u\n", d + 1, drawing->strokes->len);
@@ -247,6 +249,14 @@ static gboolean read_level(Reader *reader, Shot *shot, guint level, GError **err
             return FALSE;
         if (drawings == 0)
             return fail(error, reader, "a level with at least one drawing");
+        if (reader->version >= 6) {
+            const char *line = next_line(reader);
+
+            if (line != NULL && strcmp(line, "hidden") == 0)
+                ((Level *)g_ptr_array_index(shot->levels, shot->level))->hidden = TRUE;
+            else
+                reader->next--;
+        }
     }
 
     GArray *holds = g_array_new(FALSE, FALSE, sizeof(guint));

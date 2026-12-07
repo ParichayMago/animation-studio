@@ -102,6 +102,24 @@ static gboolean rect_contains(XSheetRect rect, double x, double y)
     return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
 }
 
+XSheetRect xsheet_header_eye_rect(guint level)
+{
+    XSheetRect rect = { xsheet_column_x(level) + XSHEET_COLUMN_WIDTH - XSHEET_EYE_WIDTH - 3, 2,
+                        XSHEET_EYE_WIDTH, XSHEET_HEADER_HEIGHT - 5 };
+    return rect;
+}
+
+XSheetHeaderHit xsheet_header_hit(guint levels, double x, double y)
+{
+    XSheetHeaderHit hit = { xsheet_level_at(levels, x), FALSE };
+
+    if (y < 0 || y >= XSHEET_HEADER_HEIGHT)
+        hit.level = -1;
+    if (hit.level >= 0)
+        hit.eye = rect_contains(xsheet_header_eye_rect((guint)hit.level), x, y);
+    return hit;
+}
+
 XSheetHit xsheet_hit(const Shot *shot, double x, double y)
 {
     XSheetHit hit = { XSHEET_PART_NONE, -1, -1, -1 };

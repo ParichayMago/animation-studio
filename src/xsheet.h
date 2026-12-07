@@ -16,6 +16,7 @@
 
 #define XSHEET_ROW_HEIGHT 24
 #define XSHEET_HEADER_HEIGHT 24
+#define XSHEET_EYE_WIDTH 24
 #define XSHEET_FRAME_WIDTH 36
 #define XSHEET_DRAWING_WIDTH 52
 #define XSHEET_BUTTON_WIDTH 22
@@ -92,6 +93,17 @@ XSheetRect xsheet_row_rect(guint levels, guint frame);
 /* The button on the row of the first frame of a run in a level's column; part is
  * XSHEET_PART_SHORTER or XSHEET_PART_LONGER. */
 XSheetRect xsheet_button_rect(guint level, guint first_frame, XSheetPart part);
+
+/* The eye in the corner of a level's header that hides and shows the level, in
+ * the header's own coordinates, which start at its top left. */
+XSheetRect xsheet_header_eye_rect(guint level);
+
+typedef struct {
+    int level;    /* the header x is over, or -1 if none */
+    gboolean eye; /* on that level's eye */
+} XSheetHeaderHit;
+
+XSheetHeaderHit xsheet_header_hit(guint levels, double x, double y);
 
 /* What is at x, y on the sheet (below the header). */
 XSheetHit xsheet_hit(const Shot *shot, double x, double y);
