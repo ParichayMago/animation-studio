@@ -81,6 +81,155 @@ static void test_previous_drawing(void)
     shot_free(shot);
 }
 
+static guint stroke_count(const Shot *shot, guint drawing)
+{
+    return ((Drawing *)g_ptr_array_index(shot->drawings, drawing))->strokes->len;
+}
+
+static void test_undo_redo_stroke(void)
+{
+    Shot *shot = shot_new();
+    g_assert_false(shot_can_undo(shot));
+    g_assert_false(shot_undo(shot));
+
+    Stroke *keep = shot_begin_stroke(shot, 1, 1);
+    Stroke *stray = shot_begin_stroke(shot, 2, 2);
+    stroke_add_point(stray, 3, 3);
+
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 1);
+    g_assert_true(g_ptr_array_index(shot_current_drawing(shot)->strokes, 0) == keep);
+    g_assert_true(shot_can_redo(shot));
+
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 2);
+    g_assert_true(g_ptr_array_index(shot_current_drawing(shot)->strokes, 1) == stray);
+    g_assert_cmpuint(stray->points->len, ==, 2);
+    g_assert_false(shot_can_redo(shot));
+    g_assert_false(shot_redo(shot));
+    shot_free(shot);
+}
+
+static void test_undo_redo_add_drawing(void)
+{
+    Shot *shot = shot_new();
+    shot_begin_stroke(shot, 1, 1);
+    shot_add_drawing(shot);
+    shot_add_drawing(shot);
+    shot_step(shot, -1);
+    Drawing *unwanted = shot_add_drawing(shot); /* between drawings 2 and 3 */
+    g_assert_cmpuint(shot_count(shot), ==, 4);
+    g_assert_cmpuint(shot->current, ==, 2);
+    shot_step(shot, 1);
+
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(shot_count(shot), ==, 3);
+    g_assert_cmpuint(shot->current, ==, 1); /* back on the drawing it was added after */
+
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(shot_count(shot), ==, 4);
+    g_assert_cmpuint(shot->current, ==, 2);
+    g_assert_true(shot_current_drawing(shot) == unwanted);
+    shot_free(shot);
+}
+
+static void test_undo_goes_to_the_drawing_changed(void)
+{
+    Shot *shot = shot_new();
+    shot_add_drawing(shot);
+    shot_add_drawing(shot);
+    shot_add_drawing(shot);
+    shot_go_to(shot, 1);
+    shot_begin_stroke(shot, 5, 5); /* stray line on drawing 2 */
+    shot_go_to(shot, 3);
+
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(shot->current, ==, 1);
+    g_assert_cmpuint(stroke_count(shot, 1), ==, 0);
+
+    shot_go_to(shot, 0);
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(shot->current, ==, 1);
+    g_assert_cmpuint(stroke_count(shot, 1), ==, 1);
+    shot_free(shot);
+}
+
+static void test_undo_everything_in_order(void)
+{
+    Shot *shot = shot_new();
+    shot_begin_stroke(shot, 1, 1);
+    shot_add_drawing(shot);
+    shot_begin_stroke(shot, 2, 2);
+    shot_begin_stroke(shot, 3, 3);
+    shot_add_drawing(shot);
+    shot_begin_stroke(shot, 4, 4);
+
+    int undone = 0;
+    while (shot_undo(shot))
+        undone++;
+    g_assert_cmpint(undone, ==, 6);
+    g_assert_cmpuint(shot_count(shot), ==, 1);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 0);
+
+    while (shot_redo(shot))
+        undone--;
+    g_assert_cmpint(undone, ==, 0);
+    g_assert_cmpuint(shot_count(shot), ==, 3);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 1);
+    g_assert_cmpuint(stroke_count(shot, 1), ==, 2);
+    g_assert_cmpuint(stroke_count(shot, 2), ==, 1);
+    g_assert_cmpfloat(g_array_index(((Stroke *)g_ptr_array_index(
+                                         shot_current_drawing(shot)->strokes, 0))->points,
+                                    Point, 0).x,
+                      ==, 4);
+    shot_free(shot);
+}
+
+static void test_new_edit_clears_redo(void)
+{
+    Shot *shot = shot_new();
+    shot_begin_stroke(shot, 1, 1);
+    shot_add_drawing(shot);
+    shot_undo(shot);
+    shot_undo(shot);
+    g_assert_true(shot_can_redo(shot));
+
+    shot_begin_stroke(shot, 2, 2);
+    g_assert_false(shot_can_redo(shot));
+    g_assert_cmpuint(shot_count(shot), ==, 1);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 1);
+    shot_free(shot); /* the undone drawing and stroke were freed, not leaked */
+}
+
+static void test_edit_state_tracks_saved_point(void)
+{
+    Shot *shot = shot_new();
+    guint64 blank = shot_edit_state(shot);
+    shot_begin_stroke(shot, 1, 1);
+    guint64 saved = shot_edit_state(shot);
+    g_assert_cmpuint(saved, !=, blank);
+
+    shot_add_drawing(shot);
+    g_assert_cmpuint(shot_edit_state(shot), !=, saved);
+    shot_undo(shot);
+    g_assert_cmpuint(shot_edit_state(shot), ==, saved);
+    shot_undo(shot);
+    g_assert_cmpuint(shot_edit_state(shot), ==, blank);
+    shot_redo(shot);
+    g_assert_cmpuint(shot_edit_state(shot), ==, saved);
+
+    /* A different edit from the same point is a different state. */
+    shot_undo(shot);
+    shot_begin_stroke(shot, 9, 9);
+    g_assert_cmpuint(shot_edit_state(shot), !=, saved);
+    g_assert_cmpuint(shot_edit_state(shot), !=, blank);
+
+    shot_forget_history(shot);
+    g_assert_false(shot_can_undo(shot));
+    g_assert_false(shot_can_redo(shot));
+    shot_free(shot);
+}
+
 static void test_paper_fits_at_four_by_three(void)
 {
     PaperRect wide = paper_rect_fit(2000, 600);
@@ -206,6 +355,12 @@ int main(int argc, char **argv)
     g_test_add_func("/shot/step-stops-at-ends", test_step_stops_at_ends);
     g_test_add_func("/shot/strokes-per-drawing", test_strokes_belong_to_their_drawing);
     g_test_add_func("/shot/previous-drawing", test_previous_drawing);
+    g_test_add_func("/undo/stroke", test_undo_redo_stroke);
+    g_test_add_func("/undo/add-drawing", test_undo_redo_add_drawing);
+    g_test_add_func("/undo/goes-to-drawing", test_undo_goes_to_the_drawing_changed);
+    g_test_add_func("/undo/everything", test_undo_everything_in_order);
+    g_test_add_func("/undo/new-edit-clears-redo", test_new_edit_clears_redo);
+    g_test_add_func("/undo/edit-state", test_edit_state_tracks_saved_point);
     g_test_add_func("/render/paper-fit", test_paper_fits_at_four_by_three);
     g_test_add_func("/render/pencil", test_render_draws_pencil_on_paper);
     g_test_add_func("/render/light-box", test_light_box_shows_drawing_underneath_faintly);

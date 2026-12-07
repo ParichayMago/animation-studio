@@ -7,7 +7,7 @@
 typedef struct {
     Shot *shot;
     char *path;        /* where the shot is saved, or NULL if it never has been */
-    gboolean modified; /* changed since it was last saved or opened */
+    guint64 saved_state; /* shot_edit_state() when last saved or opened */
 
     GtkWidget *window;
     GtkWidget *header;
@@ -32,10 +32,24 @@ static PaperRect canvas_paper_rect(App *app)
                           gtk_widget_get_allocated_height(app->canvas));
 }
 
+static gboolean is_modified(App *app)
+{
+    return shot_edit_state(app->shot) != app->saved_state;
+}
+
+static void set_action_enabled(App *app, const char *name, gboolean enabled)
+{
+    GAction *action = g_action_map_lookup_action(G_ACTION_MAP(app->window), name);
+    g_simple_action_set_enabled(G_SIMPLE_ACTION(action), enabled);
+}
+
 static void update_title(App *app)
 {
+    set_action_enabled(app, "undo", shot_can_undo(app->shot));
+    set_action_enabled(app, "redo", shot_can_redo(app->shot));
+
     char *name = app->path ? g_filename_display_basename(app->path) : g_strdup("Untitled");
-    char *title = g_strdup_printf("%s%s", app->modified ? "*" : "", name);
+    char *title = g_strdup_printf("%s%s", is_modified(app) ? "*" : "", name);
     char *window_title = g_strdup_printf("%s \u2014 Animation Studio", title);
     gtk_window_set_title(GTK_WINDOW(app->window), window_title);
     gtk_header_bar_set_title(GTK_HEADER_BAR(app->header), title);
@@ -58,14 +72,6 @@ static void show_current_drawing(App *app)
     gtk_widget_queue_draw(app->canvas);
 }
 
-static void mark_modified(App *app)
-{
-    if (app->modified)
-        return;
-    app->modified = TRUE;
-    update_title(app);
-}
-
 static void replace_shot(App *app, Shot *shot, const char *path)
 {
     shot_free(app->shot);
@@ -74,7 +80,7 @@ static void replace_shot(App *app, Shot *shot, const char *path)
         g_free(app->path);
         app->path = g_strdup(path);
     }
-    app->modified = FALSE;
+    app->saved_state = shot_edit_state(shot);
     show_current_drawing(app);
 }
 
@@ -157,8 +163,8 @@ static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
     if (px < 0 || py < 0 || px > PAPER_WIDTH || py > PAPER_HEIGHT)
         return FALSE;
 
-    app->stroke = drawing_begin_stroke(shot_current_drawing(app->shot), px, py);
-    mark_modified(app);
+    app->stroke = shot_begin_stroke(app->shot, px, py);
+    update_title(app);
 
     Point p = { px, py };
     if (app->cache_valid) {
@@ -187,7 +193,6 @@ static gboolean on_canvas_motion(GtkWidget *widget, GdkEventMotion *event,
     if (from.x == to.x && from.y == to.y)
         return TRUE;
     stroke_add_point(app->stroke, to.x, to.y);
-    mark_modified(app); /* the shot may have been saved mid-stroke */
 
     if (!app->cache_valid) {
         gtk_widget_queue_draw(widget);
@@ -221,8 +226,27 @@ static void on_add_drawing_clicked(GtkButton *button, gpointer user_data)
     (void)button;
 
     shot_add_drawing(app->shot);
-    app->modified = TRUE;
     show_current_drawing(app);
+}
+
+static void on_undo(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    if (shot_undo(app->shot))
+        show_current_drawing(app);
+}
+
+static void on_redo(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    if (shot_redo(app->shot))
+        show_current_drawing(app);
 }
 
 static void show_error(App *app, const char *message, const GError *error)
@@ -267,7 +291,10 @@ static gboolean save_to(App *app, const char *path)
         g_free(app->path);
         app->path = g_strdup(path);
     }
-    app->modified = FALSE;
+    app->saved_state = shot_edit_state(app->shot);
+    /* Points dragged after this would change the saved stroke without a new
+     * edit, so the shot would look saved when it isn't. End the stroke here. */
+    app->stroke = NULL;
     update_title(app);
     return TRUE;
 }
@@ -307,7 +334,7 @@ static gboolean save(App *app)
  * the current shot away now: it was saved, or the user chose not to save. */
 static gboolean ok_to_discard(App *app)
 {
-    if (!app->modified)
+    if (!is_modified(app))
         return TRUE;
 
     char *name = app->path ? g_filename_display_basename(app->path) : g_strdup("Untitled");
@@ -417,6 +444,26 @@ static gboolean on_window_delete(GtkWidget *widget, GdkEvent *event, gpointer us
     return !ok_to_discard(user_data);
 }
 
+static GtkWidget *menu_button(const char *label, GMenu *menu)
+{
+    GtkWidget *button = gtk_menu_button_new();
+    gtk_button_set_label(GTK_BUTTON(button), label);
+    gtk_menu_button_set_use_popover(GTK_MENU_BUTTON(button), FALSE);
+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(button), G_MENU_MODEL(menu));
+    gtk_widget_set_can_focus(button, FALSE);
+    return button;
+}
+
+static GtkWidget *edit_menu_button(void)
+{
+    GMenu *menu = g_menu_new();
+    g_menu_append(menu, "_Undo", "win.undo");
+    g_menu_append(menu, "_Redo", "win.redo");
+    GtkWidget *button = menu_button("Edit", menu);
+    g_object_unref(menu);
+    return button;
+}
+
 static GtkWidget *file_menu_button(void)
 {
     GMenu *menu = g_menu_new();
@@ -431,11 +478,7 @@ static GtkWidget *file_menu_button(void)
     g_menu_append_section(menu, NULL, G_MENU_MODEL(files));
     g_menu_append_section(menu, NULL, G_MENU_MODEL(quit));
 
-    GtkWidget *button = gtk_menu_button_new();
-    gtk_button_set_label(GTK_BUTTON(button), "File");
-    gtk_menu_button_set_use_popover(GTK_MENU_BUTTON(button), FALSE);
-    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(button), G_MENU_MODEL(menu));
-    gtk_widget_set_can_focus(button, FALSE);
+    GtkWidget *button = menu_button("File", menu);
 
     g_object_unref(quit);
     g_object_unref(files);
@@ -493,16 +536,20 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { .name = "save", .activate = on_save },
         { .name = "save-as", .activate = on_save_as },
         { .name = "quit", .activate = on_quit },
+        { .name = "undo", .activate = on_undo },
+        { .name = "redo", .activate = on_redo },
     };
     static const struct {
         const char *action;
-        const char *accels[2];
+        const char *accels[3];
     } shortcuts[] = {
         { "win.new", { "<Control>n", NULL } },
         { "win.open", { "<Control>o", NULL } },
         { "win.save", { "<Control>s", NULL } },
         { "win.save-as", { "<Control><Shift>s", NULL } },
         { "win.quit", { "<Control>q", NULL } },
+        { "win.undo", { "<Control>z", NULL } },
+        { "win.redo", { "<Control><Shift>z", "<Control>y", NULL } },
     };
 
     app->window = gtk_application_window_new(gtk_app);
@@ -517,6 +564,7 @@ static void create_window(App *app, GtkApplication *gtk_app)
     gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(app->header), TRUE);
     gtk_window_set_titlebar(GTK_WINDOW(app->window), app->header);
     gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), file_menu_button());
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), edit_menu_button());
 
     GtkWidget *add_button = gtk_button_new_with_label("Add Drawing");
     gtk_widget_set_tooltip_text(add_button,

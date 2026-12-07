@@ -50,6 +50,7 @@ static void test_text_round_trip(void)
     g_assert_nonnull(copy);
     assert_same_shot(shot, copy);
     g_assert_cmpuint(copy->current, ==, 0);
+    g_assert_false(shot_can_undo(copy)); /* opening a shot isn't an edit */
 
     char *again = shot_to_text(copy);
     g_assert_cmpstr(text, ==, again);

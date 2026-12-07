@@ -26,10 +26,16 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | `O`                              | Switch the light box off or back on     |
 | **File** menu, or `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` | New, Open, Save, Save As |
 | `Ctrl+Q`                         | Quit                                    |
+| **Edit** menu, or `Ctrl+Z`       | Undo the last stroke or added drawing   |
+| `Ctrl+Shift+Z` or `Ctrl+Y`       | Redo what you just undid                |
 
 The light box starts on: the drawing before the one you are on shows faintly
 through the paper, so you can place the next drawing against it. The title bar
 shows which drawing you are on, and says when the light box is off.
+
+Undo and redo take you to the drawing they change, so you can see what went
+away or came back. Undo goes back as far as when the shot was opened; drawing
+something new after undoing clears what you could redo.
 
 A shot is saved as one `.shot` file wherever you choose. The title shows the
 file's name, with a `*` in front while there are unsaved changes; if you start

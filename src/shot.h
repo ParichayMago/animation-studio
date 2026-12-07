@@ -24,6 +24,12 @@ typedef struct {
 typedef struct {
     GPtrArray *drawings; /* of Drawing*, owned; never empty */
     guint current;
+
+    /* Undo history, oldest first. Only shot_begin_stroke and shot_add_drawing
+     * record edits, so anything else that changes drawings must forget it. */
+    GArray *undo_stack; /* of Edit (private to shot.c) */
+    GArray *redo_stack; /* most recently undone last */
+    guint64 last_edit_id;
 } Shot;
 
 Shot *shot_new(void);
@@ -34,14 +40,34 @@ Drawing *shot_current_drawing(const Shot *shot);
 /* The drawing before the current one, or NULL on the first drawing. */
 Drawing *shot_previous_drawing(const Shot *shot);
 
-/* Inserts a blank drawing right after the current one and makes it current. */
+/* Inserts a blank drawing right after the current one and makes it current.
+ * Can be undone. */
 Drawing *shot_add_drawing(Shot *shot);
+
+/* Starts a stroke on the current drawing. Can be undone; points added to the
+ * stroke later are undone with it. */
+Stroke *shot_begin_stroke(Shot *shot, double x, double y);
+
+gboolean shot_can_undo(const Shot *shot);
+gboolean shot_can_redo(const Shot *shot);
+
+/* Undo or redo the latest edit and make the drawing it changed current.
+ * Return FALSE if there was nothing to undo or redo. */
+gboolean shot_undo(Shot *shot);
+gboolean shot_redo(Shot *shot);
+
+/* Identifies how far through its history the shot is. Comparing it with the
+ * value from when the shot was saved tells whether it has changed since. */
+guint64 shot_edit_state(const Shot *shot);
+
+void shot_forget_history(Shot *shot);
 
 /* Moves the current drawing by delta, stopping at the first and last.
  * Returns TRUE if the current drawing changed. */
 gboolean shot_step(Shot *shot, int delta);
 gboolean shot_go_to(Shot *shot, guint index);
 
+/* Adds a stroke without recording it for undo, as when reading a file. */
 Stroke *drawing_begin_stroke(Drawing *drawing, double x, double y);
 void stroke_add_point(Stroke *stroke, double x, double y);
 

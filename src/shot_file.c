@@ -188,6 +188,7 @@ Shot *shot_from_text(const char *text, GError **error)
         shot_free(shot);
         return NULL;
     }
+    shot_forget_history(shot);
     shot_go_to(shot, 0);
     return shot;
 }
