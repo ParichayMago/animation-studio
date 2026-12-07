@@ -1,5 +1,7 @@
 #include "shot.h"
 
+#include "fill.h"
+
 #include <math.h>
 #include <string.h>
 
@@ -16,6 +18,7 @@ typedef enum {
     EDIT_SET_LEVEL_HIDDEN,
     EDIT_SET_LEVEL_LOCKED,
     EDIT_ERASE,
+    EDIT_ADD_FILL,
 } EditKind;
 
 /* Edits to the shot as a whole rather than to the selected level. */
@@ -57,10 +60,33 @@ static void stroke_free(gpointer data)
     g_free(stroke);
 }
 
+static void loop_free(gpointer data)
+{
+    g_array_free(data, TRUE);
+}
+
+Fill *fill_new(guint32 rgb)
+{
+    Fill *fill = g_new0(Fill, 1);
+
+    fill->rgb = rgb;
+    fill->loops = g_ptr_array_new_with_free_func(loop_free);
+    return fill;
+}
+
+void fill_free(gpointer data)
+{
+    Fill *fill = data;
+
+    g_ptr_array_free(fill->loops, TRUE);
+    g_free(fill);
+}
+
 static Drawing *drawing_new(void)
 {
     Drawing *drawing = g_new0(Drawing, 1);
     drawing->strokes = g_ptr_array_new_with_free_func(stroke_free);
+    drawing->fills = g_ptr_array_new_with_free_func(fill_free);
     return drawing;
 }
 
@@ -68,6 +94,7 @@ static void drawing_free(gpointer data)
 {
     Drawing *drawing = data;
     g_ptr_array_free(drawing->strokes, TRUE);
+    g_ptr_array_free(drawing->fills, TRUE);
     g_free(drawing);
 }
 
@@ -105,6 +132,8 @@ static void edit_clear(gpointer data)
         stroke_free(edit->removed);
     else if (edit->kind == EDIT_ERASE)
         g_ptr_array_free(edit->removed, TRUE);
+    else if (edit->kind == EDIT_ADD_FILL)
+        fill_free(edit->removed);
     else if (edit->kind == EDIT_ADD_LEVEL || edit->kind == EDIT_DELETE_LEVEL)
         level_free(edit->removed);
     else if (edit->kind == EDIT_SET_BACKGROUND)
@@ -1000,6 +1029,19 @@ gboolean shot_erase(Shot *shot, Point from, Point to, double radius)
     return TRUE;
 }
 
+gboolean shot_fill(Shot *shot, Point seed, guint32 rgb)
+{
+    if (shot_is_locked(shot))
+        return FALSE;
+    Fill *fill = fill_trace(shot_current_drawing(shot), seed, rgb);
+
+    if (fill == NULL)
+        return FALSE;
+    g_ptr_array_add(shot_current_drawing(shot)->fills, fill);
+    record_edit(shot, (Edit){ .kind = EDIT_ADD_FILL, .drawing = shot->current });
+    return TRUE;
+}
+
 gboolean shot_can_undo(const Shot *shot)
 {
     return shot->undo_stack->len > 0;
@@ -1097,6 +1139,13 @@ static gboolean undo_one(Shot *shot)
     case EDIT_ERASE:
         swap_strokes(shot, &edit);
         break;
+    case EDIT_ADD_FILL: {
+        Drawing *drawing = g_ptr_array_index(shot->drawings, edit.drawing);
+        edit.removed = g_ptr_array_steal_index(drawing->fills, drawing->fills->len - 1);
+        shot->current = edit.drawing;
+        follow_current(shot);
+        break;
+    }
     case EDIT_ADD_DRAWING:
         remove_frames(shot, edit.drawing_frames);
         edit.removed = g_ptr_array_steal_index(shot->drawings, edit.drawing);
@@ -1165,6 +1214,14 @@ static void redo_one(Shot *shot)
     case EDIT_ERASE:
         swap_strokes(shot, &edit);
         break;
+    case EDIT_ADD_FILL: {
+        Drawing *drawing = g_ptr_array_index(shot->drawings, edit.drawing);
+        g_ptr_array_add(drawing->fills, edit.removed);
+        edit.removed = NULL;
+        shot->current = edit.drawing;
+        follow_current(shot);
+        break;
+    }
     case EDIT_ADD_DRAWING:
         g_ptr_array_insert(shot->drawings, (gint)edit.drawing, edit.removed);
         insert_frames(shot, edit.drawing_frames, edit.removed);
@@ -1264,4 +1321,20 @@ void stroke_add_point(Stroke *stroke, double x, double y)
 {
     Point p = { x, y };
     g_array_append_val(stroke->points, p);
+}
+
+Fill *drawing_begin_fill(Drawing *drawing, guint32 rgb)
+{
+    Fill *fill = fill_new(rgb);
+
+    g_ptr_array_add(drawing->fills, fill);
+    return fill;
+}
+
+GArray *fill_begin_loop(Fill *fill)
+{
+    GArray *loop = g_array_new(FALSE, FALSE, sizeof(Point));
+
+    g_ptr_array_add(fill->loops, loop);
+    return loop;
 }

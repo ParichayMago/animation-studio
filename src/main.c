@@ -9,7 +9,26 @@
 typedef enum {
     TOOL_PENCIL,
     TOOL_ERASER,
+    TOOL_FILL,
 } Tool;
+
+/* The colours a fill can be poured in, 0xRRGGBB. */
+static const struct {
+    const char *name;
+    guint32 rgb;
+} PALETTE[] = {
+    { "Red", 0xe53935 },
+    { "Orange", 0xfb8c00 },
+    { "Yellow", 0xfdd835 },
+    { "Green", 0x43a047 },
+    { "Blue", 0x1e88e5 },
+    { "Purple", 0x8e24aa },
+    { "Brown", 0x6d4c41 },
+    { "Skin", 0xf2c9a0 },
+    { "White", 0xffffff },
+    { "Black", 0x212121 },
+};
+#define PALETTE_SIZE G_N_ELEMENTS(PALETTE)
 
 typedef struct {
     Shot *shot;
@@ -38,6 +57,9 @@ typedef struct {
     Tool tool;
     GtkWidget *pencil_button;
     GtkWidget *eraser_button;
+    GtkWidget *fill_button;
+    guint colour;                      /* index into PALETTE of the colour fills are poured in */
+    GtkWidget *swatches[PALETTE_SIZE]; /* one radio button for each colour */
     gboolean erasing;       /* the eraser is being dragged with the button down */
     Point erase_last;       /* where it was last, in paper units */
     gboolean pointer_over;  /* the pointer is over the canvas, at pointer_x, pointer_y */
@@ -424,6 +446,16 @@ static void on_canvas_scale_factor(GObject *object, GParamSpec *pspec, gpointer 
     gtk_widget_queue_draw(app->canvas);
 }
 
+/* The thumbnail catches up when a stroke or other change is finished rather than
+ * on every movement, which would redraw the whole drawing each time. */
+static void refresh_thumbnail(App *app)
+{
+    PaperRect thumb = strip_thumb_rect(app->shot->current);
+
+    gtk_widget_queue_draw_area(app->strip, 0, (int)thumb.y - STRIP_GAP, STRIP_WIDTH,
+                               (int)thumb.height + 2 * STRIP_GAP);
+}
+
 static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
                                        gpointer user_data)
 {
@@ -446,6 +478,18 @@ static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
         return TRUE;
     }
 
+    if (app->tool == TOOL_FILL) {
+        if (!shot_fill(app->shot, (Point){ px, py }, PALETTE[app->colour].rgb)) {
+            /* On a line, or nothing to pour into. */
+            beep(app);
+            return TRUE;
+        }
+        app->cache_valid = FALSE;
+        update_title(app);
+        refresh_thumbnail(app);
+        gtk_widget_queue_draw(widget);
+        return TRUE;
+    }
     if (app->tool == TOOL_ERASER) {
         shot_begin_erase(app->shot);
         app->erasing = TRUE;
@@ -531,13 +575,8 @@ static gboolean on_canvas_button_release(GtkWidget *widget, GdkEventButton *even
 
     if (event->button != GDK_BUTTON_PRIMARY)
         return FALSE;
-    if (app->stroke != NULL || app->erasing) {
-        /* The thumbnail catches up when the stroke is finished rather than on
-         * every movement, which would redraw the whole drawing each time. */
-        PaperRect thumb = strip_thumb_rect(app->shot->current);
-        gtk_widget_queue_draw_area(app->strip, 0, (int)thumb.y - STRIP_GAP, STRIP_WIDTH,
-                                   (int)thumb.height + 2 * STRIP_GAP);
-    }
+    if (app->stroke != NULL || app->erasing)
+        refresh_thumbnail(app);
     end_drag(app);
     return TRUE;
 }
@@ -1603,10 +1642,11 @@ static void set_tool(App *app, Tool tool)
     GdkWindow *window = gtk_widget_get_window(app->canvas);
 
     if (window != NULL) {
-        GdkCursor *cursor = tool == TOOL_ERASER
-                                ? gdk_cursor_new_from_name(gtk_widget_get_display(app->canvas),
-                                                           "crosshair")
-                                : NULL;
+        GdkCursor *cursor = tool == TOOL_PENCIL
+                                ? NULL
+                                : gdk_cursor_new_from_name(gtk_widget_get_display(app->canvas),
+                                                           tool == TOOL_ERASER ? "crosshair"
+                                                                               : "cell");
 
         gdk_window_set_cursor(window, cursor);
         if (cursor != NULL)
@@ -1621,7 +1661,46 @@ static void on_tool_toggled(GtkToggleButton *button, gpointer user_data)
 
     if (gtk_toggle_button_get_active(button))
         set_tool(app, button == GTK_TOGGLE_BUTTON(app->eraser_button) ? TOOL_ERASER
-                                                                     : TOOL_PENCIL);
+                      : button == GTK_TOGGLE_BUTTON(app->fill_button) ? TOOL_FILL
+                                                                      : TOOL_PENCIL);
+}
+
+static void on_swatch_toggled(GtkToggleButton *button, gpointer user_data)
+{
+    App *app = user_data;
+
+    for (guint i = 0; i < PALETTE_SIZE; i++) {
+        gtk_widget_queue_draw(gtk_bin_get_child(GTK_BIN(app->swatches[i])));
+        if (gtk_toggle_button_get_active(button) && app->swatches[i] == GTK_WIDGET(button))
+            app->colour = i;
+    }
+    /* A colour is only any use to the fill. */
+    if (gtk_toggle_button_get_active(button))
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->fill_button), TRUE);
+}
+
+static gboolean on_swatch_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data)
+{
+    App *app = user_data;
+    guint index = (guint)GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(widget), "colour"));
+    double width = gtk_widget_get_allocated_width(widget);
+    double height = gtk_widget_get_allocated_height(widget);
+    guint32 rgb = PALETTE[index].rgb;
+
+    cairo_rectangle(cr, 3, 3, width - 6, height - 6);
+    cairo_set_source_rgb(cr, ((rgb >> 16) & 0xff) / 255.0, ((rgb >> 8) & 0xff) / 255.0,
+                         (rgb & 0xff) / 255.0);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0.45);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+    if (app->colour == index) {
+        cairo_rectangle(cr, 1, 1, width - 2, height - 2);
+        cairo_set_source_rgb(cr, 1.0, 0.70, 0.15);
+        cairo_set_line_width(cr, 2.5);
+        cairo_stroke(cr);
+    }
+    return TRUE;
 }
 
 static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
@@ -1748,6 +1827,13 @@ static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
                                                            : app->eraser_button),
                                      TRUE);
         return TRUE;
+    case GDK_KEY_f:
+    case GDK_KEY_F:
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->tool == TOOL_FILL
+                                                           ? app->pencil_button
+                                                           : app->fill_button),
+                                     TRUE);
+        return TRUE;
     case GDK_KEY_b:
     case GDK_KEY_B:
         app->wash_background = !app->wash_background;
@@ -1788,6 +1874,36 @@ static gboolean on_window_key_release(GtkWidget *widget, GdkEventKey *event,
     if (event->keyval == GDK_KEY_space)
         app->space_down = FALSE;
     return FALSE;
+}
+
+/* The row of colours under the paper, one radio button for each. */
+static GtkWidget *palette_bar(App *app)
+{
+    GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    GSList *group = NULL;
+
+    gtk_widget_set_halign(bar, GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_bottom(bar, 6);
+    gtk_widget_set_margin_top(bar, 2);
+    for (guint i = 0; i < PALETTE_SIZE; i++) {
+        GtkWidget *button = gtk_radio_button_new(group);
+        GtkWidget *swatch = gtk_drawing_area_new();
+
+        group = gtk_radio_button_get_group(GTK_RADIO_BUTTON(button));
+        app->swatches[i] = button;
+        gtk_toggle_button_set_mode(GTK_TOGGLE_BUTTON(button), FALSE);
+        gtk_widget_set_can_focus(button, FALSE);
+        gtk_widget_set_tooltip_text(button, PALETTE[i].name);
+        gtk_widget_set_size_request(swatch, 26, 22);
+        g_object_set_data(G_OBJECT(swatch), "colour", GUINT_TO_POINTER(i));
+        g_signal_connect(swatch, "draw", G_CALLBACK(on_swatch_draw), app);
+        gtk_container_add(GTK_CONTAINER(button), swatch);
+        gtk_box_pack_start(GTK_BOX(bar), button, FALSE, FALSE, 0);
+    }
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->swatches[app->colour]), TRUE);
+    for (guint i = 0; i < PALETTE_SIZE; i++)
+        g_signal_connect(app->swatches[i], "toggled", G_CALLBACK(on_swatch_toggled), app);
+    return bar;
 }
 
 static void create_window(App *app, GtkApplication *gtk_app)
@@ -1893,22 +2009,28 @@ static void create_window(App *app, GtkApplication *gtk_app)
     app->pencil_button = gtk_radio_button_new_with_label(NULL, "Pencil");
     app->eraser_button = gtk_radio_button_new_with_label_from_widget(
         GTK_RADIO_BUTTON(app->pencil_button), "Eraser");
+    app->fill_button = gtk_radio_button_new_with_label_from_widget(
+        GTK_RADIO_BUTTON(app->pencil_button), "Fill");
     GtkWidget *tool_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_style_context_add_class(gtk_widget_get_style_context(tool_box), "linked");
-    GtkWidget *tool_buttons[] = { app->pencil_button, app->eraser_button };
+    GtkWidget *tool_buttons[] = { app->pencil_button, app->eraser_button, app->fill_button };
     for (gsize i = 0; i < G_N_ELEMENTS(tool_buttons); i++) {
         gtk_toggle_button_set_mode(GTK_TOGGLE_BUTTON(tool_buttons[i]), FALSE);
         gtk_widget_set_can_focus(tool_buttons[i], FALSE);
         gtk_box_pack_start(GTK_BOX(tool_box), tool_buttons[i], FALSE, FALSE, 0);
     }
     gtk_toggle_button_set_active(
-        GTK_TOGGLE_BUTTON(app->tool == TOOL_ERASER ? app->eraser_button : app->pencil_button),
+        GTK_TOGGLE_BUTTON(app->tool == TOOL_ERASER ? app->eraser_button
+                          : app->tool == TOOL_FILL ? app->fill_button
+                                                   : app->pencil_button),
         TRUE);
     for (gsize i = 0; i < G_N_ELEMENTS(tool_buttons); i++)
         g_signal_connect(tool_buttons[i], "toggled", G_CALLBACK(on_tool_toggled), app);
     gtk_widget_set_tooltip_text(tool_box,
                                 "Pencil draws lines; eraser rubs out parts of the lines on "
-                                "this drawing, and only this drawing\nPress E to switch");
+                                "this drawing, and only this drawing\nPress E to switch\n"
+                                "Fill pours the picked colour into the closed shape you click, "
+                                "under the lines\nPress F to switch");
     gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), tool_box);
 
     app->canvas = gtk_drawing_area_new();
@@ -1983,7 +2105,10 @@ static void create_window(App *app, GtkApplication *gtk_app)
     gtk_box_pack_start(GTK_BOX(box), app->strip_scroller, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_VERTICAL), FALSE, FALSE,
                        0);
-    gtk_box_pack_start(GTK_BOX(box), app->canvas, TRUE, TRUE, 0);
+    GtkWidget *paper_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_pack_start(GTK_BOX(paper_box), app->canvas, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(paper_box), palette_bar(app), FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), paper_box, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_VERTICAL), FALSE, FALSE,
                        0);
     GtkWidget *sheet_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);

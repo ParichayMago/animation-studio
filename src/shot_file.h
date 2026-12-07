@@ -5,7 +5,7 @@
 
 /* A shot is saved as one plain-text file:
  *
- *   animation-studio-shot 7
+ *   animation-studio-shot 8
  *   background pictures/field.png
  *   levels 2
  *   level 1 drawings 2
@@ -13,6 +13,10 @@
  *   stroke 1 points 3
  *   120.50 300.00
  *   ...one "x y" line per point, in paper units...
+ *   fills 1
+ *   fill 1 e53935 loops 1
+ *   loop 1 points 4
+ *   ...one "x y" line per point...
  *   drawing 2 strokes 0
  *   frames 5
  *   1
@@ -40,12 +44,18 @@
  * that (or right after the header, if it isn't hidden), only there if the level
  * is locked, says it can't be changed.
  *
+ * A "fills <number>" line after a drawing's strokes, only there if the drawing
+ * has any fills, is followed by that many fills, oldest first: "fill <number>
+ * <rrggbb> loops <number>" with the colour as six lower-case hex digits, then for
+ * each loop "loop <number> points <number>" and at least three points. They are
+ * painted under the drawing's strokes with the even-odd rule.
+ *
  * Each level, lowest first, has its drawings and then the frames of its column
  * of the exposure sheet in order, one line for each with the number of the
  * drawing of that level shot on it. A drawing can be on any number of frames,
  * or none, and one level's column can be shorter than another's.
  *
- * Formats before 7 had no locked lines, formats before 6 no hidden lines, and
+ * Formats before 8 had no fills lines, formats before 7 no locked lines, formats before 6 no hidden lines, and
  * formats before 5 no background line.
  * Format 3 had a single level, with no "levels" or "level" lines: just
  * "drawings <number>" and what follows it. Format 2 had no frames lines, but a "hold <number>" line after each drawing's header: the

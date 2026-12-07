@@ -5,7 +5,7 @@
 #include <string.h>
 
 #define MAGIC "animation-studio-shot"
-#define VERSION 7
+#define VERSION 8
 
 /* Shots of format 2 gave every drawing a single run of frames, up to this long. */
 #define V2_MAX_HOLD 99
@@ -59,6 +59,26 @@ static char *shot_text(const Shot *shot, const char *dir)
                     g_string_append_c(out, ' ');
                     append_number(out, pt.y);
                     g_string_append_c(out, '\n');
+                }
+            }
+            if (drawing->fills->len > 0)
+                g_string_append_printf(out, "fills %u\n", drawing->fills->len);
+            for (guint f = 0; f < drawing->fills->len; f++) {
+                const Fill *fill = g_ptr_array_index(drawing->fills, f);
+
+                g_string_append_printf(out, "fill %u %06x loops %u\n", f + 1, fill->rgb,
+                                       fill->loops->len);
+                for (guint l = 0; l < fill->loops->len; l++) {
+                    const GArray *loop = g_ptr_array_index(fill->loops, l);
+
+                    g_string_append_printf(out, "loop %u points %u\n", l + 1, loop->len);
+                    for (guint p = 0; p < loop->len; p++) {
+                        Point pt = g_array_index(loop, Point, p);
+                        append_number(out, pt.x);
+                        g_string_append_c(out, ' ');
+                        append_number(out, pt.y);
+                        g_string_append_c(out, '\n');
+                    }
                 }
             }
         }
@@ -148,6 +168,48 @@ static gboolean read_point(Reader *reader, Point *point, GError **error)
     return TRUE;
 }
 
+/* Reads "fill <number> <rrggbb> loops <number>" and the loops after it. */
+static gboolean read_fill(Reader *reader, Drawing *drawing, guint index, GError **error)
+{
+    char *expected = g_strdup_printf("\u201cfill %u <colour> loops <number>\u201d", index);
+    const char *line = next_line(reader);
+    guint got_index = 0;
+    char colour[7] = { 0 };
+    guint loops = 0;
+    int used = -1;
+    gboolean ok = line != NULL && sscanf(line, "fill %u %6[0-9a-f] loops %u%n", &got_index,
+                                         colour, &loops, &used) == 3 &&
+                  used == (int)strlen(line) && got_index == index && strlen(colour) == 6 &&
+                  g_ascii_isdigit(line[5]);
+
+    if (!ok) {
+        fail(error, reader, expected);
+        g_free(expected);
+        return FALSE;
+    }
+    g_free(expected);
+    Fill *fill = drawing_begin_fill(drawing, (guint32)g_ascii_strtoull(colour, NULL, 16));
+
+    for (guint l = 1; l <= loops; l++) {
+        guint points;
+
+        if (!read_header(reader, "loop", l, "points", &points, error))
+            return FALSE;
+        if (points < 3)
+            return fail(error, reader, "a loop with at least three points");
+        GArray *loop = fill_begin_loop(fill);
+
+        for (guint p = 0; p < points; p++) {
+            Point pt;
+
+            if (!read_point(reader, &pt, error))
+                return FALSE;
+            g_array_append_val(loop, pt);
+        }
+    }
+    return TRUE;
+}
+
 /* *hold is how long format 2 said the drawing is shot for. */
 static gboolean read_drawing(Reader *reader, Drawing *drawing, guint index, guint *hold,
                              GError **error)
@@ -188,6 +250,22 @@ static gboolean read_drawing(Reader *reader, Drawing *drawing, guint index, guin
             if (!read_point(reader, &pt, error))
                 return FALSE;
             stroke_add_point(stroke, pt.x, pt.y);
+        }
+    }
+    if (reader->version >= 8) {
+        const char *line = next_line(reader);
+        guint fills = 0;
+        int used = -1;
+
+        if (line != NULL && strncmp(line, "fills", 5) == 0) {
+            if (sscanf(line, "fills %u%n", &fills, &used) != 1 || used != (int)strlen(line) ||
+                !g_ascii_isdigit(line[6]) || fills == 0)
+                return fail(error, reader, "\u201cfills <number>\u201d, at least 1");
+            for (guint f = 1; f <= fills; f++)
+                if (!read_fill(reader, drawing, f, error))
+                    return FALSE;
+        } else {
+            reader->next--;
         }
     }
     return TRUE;

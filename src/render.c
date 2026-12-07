@@ -81,6 +81,29 @@ static void render_strokes(cairo_t *cr, const Drawing *drawing)
         render_stroke(cr, g_ptr_array_index(drawing->strokes, i));
 }
 
+static void render_fills(cairo_t *cr, const Drawing *drawing)
+{
+    cairo_save(cr);
+    cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+    for (guint f = 0; f < drawing->fills->len; f++) {
+        const Fill *fill = g_ptr_array_index(drawing->fills, f);
+
+        cairo_set_source_rgb(cr, ((fill->rgb >> 16) & 0xff) / 255.0,
+                             ((fill->rgb >> 8) & 0xff) / 255.0, (fill->rgb & 0xff) / 255.0);
+        for (guint l = 0; l < fill->loops->len; l++) {
+            const GArray *loop = g_ptr_array_index(fill->loops, l);
+            const Point *pts = (const Point *)loop->data;
+
+            cairo_move_to(cr, pts[0].x, pts[0].y);
+            for (guint i = 1; i < loop->len; i++)
+                cairo_line_to(cr, pts[i].x, pts[i].y);
+            cairo_close_path(cr);
+        }
+        cairo_fill(cr);
+    }
+    cairo_restore(cr);
+}
+
 /* Paints a drawing faintly in one colour. The drawing is faded as a whole so
  * that where its lines cross they don't darken. */
 static void render_light_box_drawing(cairo_t *cr, const Drawing *drawing, const double tint[3])
@@ -108,10 +131,13 @@ static void paint_paper(cairo_t *cr, const PaperRect *rect)
     cairo_fill(cr);
 }
 
-/* One level's drawing, with its light-box neighbours showing faintly behind it. */
+/* One level's drawing, with its light-box neighbours showing faintly behind its
+ * pencil lines and over its colour. */
 static void render_level(cairo_t *cr, const Drawing *drawing, const Drawing *before,
                          const Drawing *after)
 {
+    if (drawing != NULL)
+        render_fills(cr, drawing);
     render_light_box_drawing(cr, before, BEFORE_TINT);
     render_light_box_drawing(cr, after, AFTER_TINT);
     set_pencil(cr);
@@ -184,6 +210,7 @@ void render_thumbnail(cairo_t *cr, const PaperRect *rect, const Drawing *drawing
     cairo_save(cr);
     paint_paper(cr, rect);
     enter_paper(cr, rect);
+    render_fills(cr, drawing);
     set_pencil(cr);
     /* At this size a true-to-scale pencil line would be too thin to see. */
     cairo_set_line_width(cr, MAX(PENCIL_WIDTH, THUMBNAIL_MIN_LINE / rect->scale));

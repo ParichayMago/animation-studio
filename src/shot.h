@@ -20,8 +20,17 @@ typedef struct {
 /* Every drawing is shot for two frames when it is added: on twos. */
 #define DEFAULT_HOLD 2
 
+/* A patch of flat colour, 0xRRGGBB, painted under every pencil line of its drawing.
+ * Its outline is one or more closed loops of points in paper units, filled with the
+ * even-odd rule, so a loop inside another is a hole in it. */
+typedef struct {
+    guint32 rgb;
+    GPtrArray *loops; /* of GArray of Point, owned; each loop has at least 3 points */
+} Fill;
+
 typedef struct {
     GPtrArray *strokes; /* of Stroke*, owned */
+    GPtrArray *fills;   /* of Fill*, owned, oldest first; later fills paint over earlier */
 } Drawing;
 
 /* A level is like a cel on the pegs: its own drawings, numbered from 1, and its
@@ -139,7 +148,7 @@ gboolean shot_set_level_hidden(Shot *shot, guint level, gboolean hidden);
 gboolean shot_set_level_locked(Shot *shot, guint level, gboolean locked);
 
 /* Whether the selected level is locked, so that the edits below to its drawings
- * and column (shot_begin_stroke, shot_begin_erase, shot_add_drawing, shot_delete_drawing,
+ * and column (shot_begin_stroke, shot_begin_erase, shot_fill, shot_add_drawing, shot_delete_drawing,
  * shot_set_frame_drawing, shot_shoot_drawing, shot_hold_more, shot_hold_less,
  * shot_delete_frame, shot_insert_frame) and shot_delete_level do nothing. */
 gboolean shot_is_locked(const Shot *shot);
@@ -258,6 +267,14 @@ Stroke *shot_begin_stroke(Shot *shot, double x, double y);
 gboolean shot_begin_erase(Shot *shot);
 gboolean shot_erase(Shot *shot, Point from, Point to, double radius);
 
+/* Paints the closed shape the pencil lines of the current drawing make around
+ * the point seed with the colour rgb (0xRRGGBB), under the lines. The shape is
+ * wherever can be reached from seed without crossing a line, so a gap in the
+ * lines lets the colour out into the rest of the paper. Only this drawing's own
+ * lines count, not the other levels'. Can be undone. Returns FALSE, doing
+ * nothing, if seed is off the paper or on a line, or if the level is locked. */
+gboolean shot_fill(Shot *shot, Point seed, guint32 rgb);
+
 gboolean shot_can_undo(const Shot *shot);
 gboolean shot_can_redo(const Shot *shot);
 
@@ -283,5 +300,13 @@ gboolean shot_go_to(Shot *shot, guint index);
 /* Adds a stroke without recording it for undo, as when reading a file. */
 Stroke *drawing_begin_stroke(Drawing *drawing, double x, double y);
 void stroke_add_point(Stroke *stroke, double x, double y);
+
+Fill *fill_new(guint32 rgb); /* no loops yet, and in no drawing */
+void fill_free(gpointer fill);
+
+/* Add a fill, and a loop to a fill, without recording them for undo, as when
+ * reading a file. The loop is returned empty, for the caller to add points to. */
+Fill *drawing_begin_fill(Drawing *drawing, guint32 rgb);
+GArray *fill_begin_loop(Fill *fill);
 
 #endif

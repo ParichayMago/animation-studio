@@ -27,7 +27,7 @@ pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0)
 add_compile_options(-Wall -Wextra)
 
 # Drawing data and cairo rendering, kept free of GTK so tests can use them.
-add_library(studio_core STATIC src/shot.c src/shot_file.c src/render.c src/strip.c src/xsheet.c)
+add_library(studio_core STATIC src/shot.c src/fill.c src/shot_file.c src/render.c src/strip.c src/xsheet.c)
 target_include_directories(studio_core PUBLIC src)
 target_link_libraries(studio_core PUBLIC PkgConfig::GLIB PkgConfig::CAIRO m)
 

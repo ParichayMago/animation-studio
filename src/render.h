@@ -23,8 +23,8 @@ PaperRect paper_rect_place(double x, double y, double width);
 void paper_to_area(const PaperRect *rect, double px, double py, double *ax, double *ay);
 void area_to_paper(const PaperRect *rect, double ax, double ay, double *px, double *py);
 
-/* Paints the desk background, the sheet of paper and every stroke of drawing.
- * The drawings before and after it, when not NULL, show faintly through the
+/* Paints the desk background, the sheet of paper and every fill and stroke of
+ * drawing, the fills under the strokes. The drawings before and after it, when not NULL, show faintly through the
  * paper as they would on a light box, tinted so they can be told apart. */
 void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
                   const Drawing *before, const Drawing *after);

@@ -59,6 +59,26 @@ static void assert_same_shot(const Shot *a, const Shot *b)
     for (guint d = 0; d < shot_count(a); d++) {
         const Drawing *da = g_ptr_array_index(a->drawings, d);
         const Drawing *db = g_ptr_array_index(b->drawings, d);
+        g_assert_cmpuint(da->fills->len, ==, db->fills->len);
+        for (guint f = 0; f < da->fills->len; f++) {
+            const Fill *fa = g_ptr_array_index(da->fills, f);
+            const Fill *fb = g_ptr_array_index(db->fills, f);
+
+            g_assert_cmpuint(fa->rgb, ==, fb->rgb);
+            g_assert_cmpuint(fa->loops->len, ==, fb->loops->len);
+            for (guint l = 0; l < fa->loops->len; l++) {
+                const GArray *la = g_ptr_array_index(fa->loops, l);
+                const GArray *lb = g_ptr_array_index(fb->loops, l);
+
+                g_assert_cmpuint(la->len, ==, lb->len);
+                for (guint p = 0; p < la->len; p++) {
+                    g_assert_cmpfloat_with_epsilon(g_array_index(la, Point, p).x,
+                                                   g_array_index(lb, Point, p).x, 0.005);
+                    g_assert_cmpfloat_with_epsilon(g_array_index(la, Point, p).y,
+                                                   g_array_index(lb, Point, p).y, 0.005);
+                }
+            }
+        }
         g_assert_cmpuint(da->strokes->len, ==, db->strokes->len);
         for (guint s = 0; s < da->strokes->len; s++) {
             const Stroke *sa = g_ptr_array_index(da->strokes, s);
@@ -108,7 +128,7 @@ static void test_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 7\n"
+                    "animation-studio-shot 8\n"
                     "levels 1\n"
                     "level 1 drawings 2\n"
                     "drawing 1 strokes 1\n"
@@ -305,7 +325,7 @@ static void test_levels_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 7\n"
+                    "animation-studio-shot 8\n"
                     "levels 2\n"
                     "level 1 drawings 1\n"
                     "drawing 1 strokes 1\n"
@@ -400,7 +420,7 @@ static void test_the_background_is_remembered(void)
 
     shot_set_background(shot, "pictures/field one.png");
     char *text = shot_to_text(shot);
-    g_assert_true(g_str_has_prefix(text, "animation-studio-shot 7\nbackground pictures/field one.png\nlevels 1\n"));
+    g_assert_true(g_str_has_prefix(text, "animation-studio-shot 8\nbackground pictures/field one.png\nlevels 1\n"));
 
     GError *error = NULL;
     Shot *copy = shot_from_text(text, &error);
@@ -705,11 +725,140 @@ static void test_rejects_bad_frames(void)
 static void test_rejects_newer_version(void)
 {
     GError *error = NULL;
-    Shot *shot = shot_from_text("animation-studio-shot 8\ndrawings 1\n", &error);
+    Shot *shot = shot_from_text("animation-studio-shot 9\ndrawings 1\n", &error);
 
     g_assert_null(shot);
     g_assert_error(error, SHOT_FILE_ERROR, SHOT_FILE_ERROR_NEWER_VERSION);
     g_error_free(error);
+}
+
+
+static Shot *make_painted_shot(void)
+{
+    Shot *shot = shot_new();
+    Stroke *outer = shot_begin_stroke(shot, 400, 300);
+
+    stroke_add_point(outer, 800, 300);
+    stroke_add_point(outer, 800, 700);
+    stroke_add_point(outer, 400, 700);
+    stroke_add_point(outer, 400, 300);
+    Stroke *inner = shot_begin_stroke(shot, 500, 400);
+    stroke_add_point(inner, 700, 400);
+    stroke_add_point(inner, 600, 600);
+    stroke_add_point(inner, 500, 400);
+    shot_fill(shot, (Point){ 450, 350 }, 0xe53935);
+    shot_fill(shot, (Point){ 600, 450 }, 0x0000ff);
+    shot_add_drawing(shot); /* nothing painted on this one */
+    return shot;
+}
+
+static void test_fills_round_trip(void)
+{
+    Shot *shot = make_painted_shot();
+    char *text = shot_to_text(shot);
+    GError *error = NULL;
+    Shot *copy = shot_from_text(text, &error);
+
+    g_assert_no_error(error);
+    g_assert_nonnull(copy);
+    g_assert_cmpuint(((Drawing *)g_ptr_array_index(copy->drawings, 0))->fills->len, ==, 2);
+    g_assert_cmpuint(((Drawing *)g_ptr_array_index(copy->drawings, 1))->fills->len, ==, 0);
+    g_assert_cmpuint(((Fill *)g_ptr_array_index(((Drawing *)g_ptr_array_index(copy->drawings, 0))->fills, 0))->rgb, ==, 0xe53935);
+    assert_same_shot(shot, copy);
+    g_assert_false(shot_can_undo(copy));
+
+    char *again = shot_to_text(copy);
+
+    g_assert_cmpstr(text, ==, again);
+    g_free(again);
+    g_free(text);
+    shot_free(copy);
+    shot_free(shot);
+}
+
+static void test_fills_text_format(void)
+{
+    Shot *shot = shot_new();
+    Fill *fill = drawing_begin_fill(shot_current_drawing(shot), 0x0a0b0c);
+    GArray *loop = fill_begin_loop(fill);
+    Point square[] = { { 0, 0 }, { 10, 0 }, { 10, 5.5 } };
+
+    g_array_append_vals(loop, square, 3);
+    char *text = shot_to_text(shot);
+
+    g_assert_cmpstr(text, ==,
+                    "animation-studio-shot 8\n"
+                    "levels 1\n"
+                    "level 1 drawings 1\n"
+                    "drawing 1 strokes 0\n"
+                    "fills 1\n"
+                    "fill 1 0a0b0c loops 1\n"
+                    "loop 1 points 3\n"
+                    "0.00 0.00\n"
+                    "10.00 0.00\n"
+                    "10.00 5.50\n"
+                    "frames 2\n"
+                    "1\n"
+                    "1\n");
+    g_free(text);
+    shot_free(shot);
+}
+
+static void test_shots_without_fills_have_no_fill_lines_and_older_ones_open(void)
+{
+    Shot *shot = shot_new();
+    char *text = shot_to_text(shot);
+
+    g_assert_null(strstr(text, "fill"));
+    g_free(text);
+    shot_free(shot);
+
+    shot = shot_from_text("animation-studio-shot 7\nlevels 1\nlevel 1 drawings 1\n"
+                          "drawing 1 strokes 0\nframes 1\n1\n", NULL);
+    g_assert_nonnull(shot);
+    g_assert_cmpuint(shot_current_drawing(shot)->fills->len, ==, 0);
+    shot_free(shot);
+
+    expect_invalid("animation-studio-shot 7\nlevels 1\nlevel 1 drawings 1\n"
+                   "drawing 1 strokes 0\nfills 0\nframes 1\n1\n", "Line 5");
+}
+
+static void test_rejects_bad_fills(void)
+{
+    const char *head = "animation-studio-shot 8\nlevels 1\nlevel 1 drawings 1\ndrawing 1 strokes 0\n";
+    const char *square = "loop 1 points 3\n0 0\n1 0\n1 1\n";
+    const char *tail = "frames 1\n1\n";
+    char *text;
+
+    text = g_strconcat(head, "fills 0\n", tail, NULL);
+    expect_invalid(text, "at least 1");
+    g_free(text);
+    text = g_strconcat(head, "fills 1\n", tail, NULL);
+    expect_invalid(text, "Line 6");
+    g_free(text);
+    text = g_strconcat(head, "fills 1\nfill 2 ff0000 loops 1\n", square, tail, NULL);
+    expect_invalid(text, "fill 1");
+    g_free(text);
+    text = g_strconcat(head, "fills 1\nfill 1 ff00 loops 1\n", square, tail, NULL);
+    expect_invalid(text, "Line 6");
+    g_free(text);
+    text = g_strconcat(head, "fills 1\nfill 1 ff00000 loops 1\n", square, tail, NULL);
+    expect_invalid(text, "Line 6");
+    g_free(text);
+    text = g_strconcat(head, "fills 1\nfill 1 red000 loops 1\n", square, tail, NULL);
+    expect_invalid(text, "Line 6");
+    g_free(text);
+    text = g_strconcat(head, "fills 1\nfill 1 ff0000 loops 1\nloop 1 points 2\n0 0\n1 1\n", tail,
+                       NULL);
+    expect_invalid(text, "three points");
+    g_free(text);
+    text = g_strconcat(head, "fills 2\nfill 1 ff0000 loops 1\n", square, tail, NULL);
+    expect_invalid(text, "Line 11");
+    g_free(text);
+    text = g_strconcat(head, "fills 1\nfill 1 ff0000 loops 1\nloop 1 points 3\n0 0\n1 0\n", tail,
+                       NULL);
+    expect_invalid(text, "point");
+    g_free(text);
 }
 
 static void test_save_and_load_file(void)
@@ -797,6 +946,10 @@ int main(int argc, char **argv)
     g_test_add_func("/shot-file/hidden-lines", test_hidden_lines_are_only_read_where_they_belong);
     g_test_add_func("/shot-file/locked", test_locked_levels_are_remembered);
     g_test_add_func("/shot-file/locked-lines", test_locked_lines_are_only_read_where_they_belong);
+    g_test_add_func("/shot-file/fills", test_fills_round_trip);
+    g_test_add_func("/shot-file/fills-format", test_fills_text_format);
+    g_test_add_func("/shot-file/fills-versions", test_shots_without_fills_have_no_fill_lines_and_older_ones_open);
+    g_test_add_func("/shot-file/bad-fills", test_rejects_bad_fills);
     g_test_add_func("/shot-file/crlf", test_crlf_and_trailing_blank_lines);
     g_test_add_func("/shot-file/bad-files", test_rejects_bad_files);
     g_test_add_func("/shot-file/newer-version", test_rejects_newer_version);
