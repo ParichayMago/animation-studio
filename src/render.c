@@ -4,6 +4,7 @@
 
 #define DESK_MARGIN 24.0
 #define PENCIL_WIDTH 3.0 /* paper units */
+#define LIGHT_BOX_ALPHA 0.25
 
 PaperRect paper_rect_fit(double area_width, double area_height)
 {
@@ -63,7 +64,14 @@ static void render_stroke(cairo_t *cr, const Stroke *stroke)
     cairo_stroke(cr);
 }
 
-void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing)
+static void render_strokes(cairo_t *cr, const Drawing *drawing)
+{
+    for (guint i = 0; i < drawing->strokes->len; i++)
+        render_stroke(cr, g_ptr_array_index(drawing->strokes, i));
+}
+
+void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
+                  const Drawing *underneath)
 {
     cairo_save(cr);
 
@@ -80,8 +88,17 @@ void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing)
 
     enter_paper(cr, rect);
     set_pencil(cr);
-    for (guint i = 0; i < drawing->strokes->len; i++)
-        render_stroke(cr, g_ptr_array_index(drawing->strokes, i));
+
+    if (underneath != NULL && underneath->strokes->len > 0) {
+        /* Fade the drawing as a whole so crossing lines don't darken. */
+        cairo_push_group(cr);
+        render_strokes(cr, underneath);
+        cairo_pop_group_to_source(cr);
+        cairo_paint_with_alpha(cr, LIGHT_BOX_ALPHA);
+        set_pencil(cr);
+    }
+
+    render_strokes(cr, drawing);
 
     cairo_restore(cr);
 }

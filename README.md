@@ -22,8 +22,12 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | `←` or `,`                       | Go to the previous drawing              |
 | `→` or `.`                       | Go to the next drawing                  |
 | `Home` / `End`                   | Go to the first / last drawing          |
+| `O`                              | Switch the light box off or back on     |
 
-The title bar shows which drawing you are on. Drawings are not saved yet.
+The light box starts on: the drawing before the one you are on shows faintly
+through the paper, so you can place the next drawing against it. The title bar
+shows which drawing you are on, and says when the light box is off. Drawings
+are not saved yet.
 
 ## Layout
 

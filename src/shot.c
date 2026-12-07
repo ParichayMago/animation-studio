@@ -48,6 +48,13 @@ Drawing *shot_current_drawing(const Shot *shot)
     return g_ptr_array_index(shot->drawings, shot->current);
 }
 
+Drawing *shot_previous_drawing(const Shot *shot)
+{
+    if (shot->current == 0)
+        return NULL;
+    return g_ptr_array_index(shot->drawings, shot->current - 1);
+}
+
 Drawing *shot_add_drawing(Shot *shot)
 {
     Drawing *drawing = drawing_new();

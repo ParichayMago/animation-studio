@@ -20,8 +20,11 @@ PaperRect paper_rect_fit(double area_width, double area_height);
 void paper_to_area(const PaperRect *rect, double px, double py, double *ax, double *ay);
 void area_to_paper(const PaperRect *rect, double ax, double ay, double *px, double *py);
 
-/* Paints the desk background, the sheet of paper and every stroke of drawing. */
-void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing);
+/* Paints the desk background, the sheet of paper and every stroke of drawing.
+ * If underneath is not NULL, its strokes show faintly through the paper, as
+ * the drawing below does on a light box. */
+void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
+                  const Drawing *underneath);
 
 /* Paints one pencil segment, in paper units, onto an already-rendered sheet.
  * Use it to extend a stroke as it is drawn without repainting the rest. */

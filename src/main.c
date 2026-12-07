@@ -18,6 +18,8 @@ typedef struct {
     gboolean cache_valid;
 
     Stroke *stroke; /* stroke being drawn, or NULL */
+
+    gboolean light_box; /* show the previous drawing through the paper */
 } App;
 
 static PaperRect canvas_paper_rect(App *app)
@@ -28,8 +30,9 @@ static PaperRect canvas_paper_rect(App *app)
 
 static void update_title(App *app)
 {
-    char *subtitle = g_strdup_printf("Drawing %u of %u", app->shot->current + 1,
-                                     shot_count(app->shot));
+    char *subtitle = g_strdup_printf("Drawing %u of %u%s", app->shot->current + 1,
+                                     shot_count(app->shot),
+                                     app->light_box ? "" : " \u00b7 light box off");
     gtk_header_bar_set_subtitle(GTK_HEADER_BAR(app->header), subtitle);
     g_free(subtitle);
 }
@@ -63,7 +66,8 @@ static void ensure_cache(App *app)
 
     PaperRect rect = canvas_paper_rect(app);
     cairo_t *cr = cairo_create(app->sheet_cache);
-    render_sheet(cr, &rect, shot_current_drawing(app->shot));
+    render_sheet(cr, &rect, shot_current_drawing(app->shot),
+                 app->light_box ? shot_previous_drawing(app->shot) : NULL);
     cairo_destroy(cr);
     app->cache_valid = TRUE;
 }
@@ -211,6 +215,13 @@ static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
     case GDK_KEY_End:
         changed = shot_go_to(app->shot, shot_count(app->shot) - 1);
         break;
+    case GDK_KEY_o:
+    case GDK_KEY_O:
+        app->light_box = !app->light_box;
+        app->cache_valid = FALSE;
+        update_title(app);
+        gtk_widget_queue_draw(app->canvas);
+        return TRUE;
     default:
         return FALSE;
     }
@@ -240,7 +251,8 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data)
     GtkWidget *add_button = gtk_button_new_with_label("Add Drawing");
     gtk_widget_set_tooltip_text(add_button,
                                 "Add a blank drawing after this one\n"
-                                "Step through drawings with \u2190 \u2192 or , .");
+                                "Step through drawings with \u2190 \u2192 or , .\n"
+                                "Press O to switch the light box on or off");
     /* Keep keyboard focus off the button so the arrow keys always flip drawings. */
     gtk_widget_set_can_focus(add_button, FALSE);
     g_signal_connect(add_button, "clicked", G_CALLBACK(on_add_drawing_clicked), app);
@@ -271,6 +283,7 @@ int main(int argc, char **argv)
 {
     App app = { 0 };
     app.shot = shot_new();
+    app.light_box = TRUE;
 
     GtkApplication *gtk_app =
         gtk_application_new("org.example.AnimationStudio", G_APPLICATION_DEFAULT_FLAGS);
