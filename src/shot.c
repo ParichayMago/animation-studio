@@ -86,6 +86,13 @@ Drawing *shot_previous_drawing(const Shot *shot)
     return g_ptr_array_index(shot->drawings, shot->current - 1);
 }
 
+Drawing *shot_next_drawing(const Shot *shot)
+{
+    if (shot->current + 1 >= shot_count(shot))
+        return NULL;
+    return g_ptr_array_index(shot->drawings, shot->current + 1);
+}
+
 static void record_edit(Shot *shot, EditKind kind, guint drawing)
 {
     Edit edit = { kind, drawing, ++shot->last_edit_id, NULL };

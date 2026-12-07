@@ -65,6 +65,25 @@ static void test_strokes_belong_to_their_drawing(void)
     shot_free(shot);
 }
 
+static void test_next_drawing(void)
+{
+    Shot *shot = shot_new();
+    g_assert_null(shot_next_drawing(shot));
+
+    shot_add_drawing(shot);
+    Drawing *third = shot_add_drawing(shot);
+    g_assert_null(shot_next_drawing(shot));
+    shot_go_to(shot, 1);
+    g_assert_true(shot_next_drawing(shot) == third);
+
+    /* An inbetween added after drawing 1 has drawing 2 after it. */
+    Drawing *second = g_ptr_array_index(shot->drawings, 1);
+    shot_go_to(shot, 0);
+    shot_add_drawing(shot);
+    g_assert_true(shot_next_drawing(shot) == second);
+    shot_free(shot);
+}
+
 static void test_previous_drawing(void)
 {
     Shot *shot = shot_new();
@@ -272,7 +291,7 @@ static void test_render_draws_pencil_on_paper(void)
     stroke_add_point(stroke, PAPER_WIDTH, PAPER_HEIGHT / 2);
 
     cairo_t *cr = cairo_create(surface);
-    render_sheet(cr, &rect, shot_current_drawing(shot), NULL);
+    render_sheet(cr, &rect, shot_current_drawing(shot), NULL, NULL);
     cairo_destroy(cr);
     cairo_surface_flush(surface);
 
@@ -301,47 +320,82 @@ static void test_render_draws_pencil_on_paper(void)
     cairo_surface_destroy(surface);
 }
 
-static void test_light_box_shows_drawing_underneath_faintly(void)
+static int red(guint32 rgb)
+{
+    return (rgb >> 16) & 0xff;
+}
+
+static int green(guint32 rgb)
+{
+    return (rgb >> 8) & 0xff;
+}
+
+static void test_light_box_shows_drawings_either_side(void)
 {
     cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1648, 1248);
     PaperRect rect = paper_rect_fit(1648, 1248);
     Shot *shot = shot_new();
-    Drawing *below = shot_current_drawing(shot);
-    Stroke *across = drawing_begin_stroke(below, 0, PAPER_HEIGHT / 2);
+
+    Drawing *before = shot_current_drawing(shot);
+    Stroke *across = drawing_begin_stroke(before, 0, PAPER_HEIGHT / 2);
     stroke_add_point(across, PAPER_WIDTH, PAPER_HEIGHT / 2);
     /* A second stroke crossing the first, to check crossings stay faint. */
-    Stroke *down = drawing_begin_stroke(below, PAPER_WIDTH / 4, 0);
+    Stroke *down = drawing_begin_stroke(before, PAPER_WIDTH / 4, 0);
     stroke_add_point(down, PAPER_WIDTH / 4, PAPER_HEIGHT);
-    Drawing *above = shot_add_drawing(shot);
-    Stroke *mine = drawing_begin_stroke(above, PAPER_WIDTH / 2, 0);
+
+    Drawing *current = shot_add_drawing(shot);
+    Stroke *mine = drawing_begin_stroke(current, PAPER_WIDTH / 2, 0);
     stroke_add_point(mine, PAPER_WIDTH / 2, PAPER_HEIGHT);
 
-    int line_y = (int)(rect.y + PAPER_HEIGHT / 2);
+    Drawing *after = shot_add_drawing(shot);
+    Stroke *later = drawing_begin_stroke(after, 0, PAPER_HEIGHT / 4);
+    stroke_add_point(later, PAPER_WIDTH, PAPER_HEIGHT / 4);
+
+    int before_y = (int)(rect.y + PAPER_HEIGHT / 2);
+    int after_y = (int)(rect.y + PAPER_HEIGHT / 4);
     int faint_x = (int)(rect.x + PAPER_WIDTH * 3 / 4);
     int crossing_x = (int)(rect.x + PAPER_WIDTH / 4);
     int mine_x = (int)(rect.x + PAPER_WIDTH / 2);
     int paper_y = (int)rect.y + 10;
 
     cairo_t *cr = cairo_create(surface);
-    render_sheet(cr, &rect, above, below);
+    render_sheet(cr, &rect, current, before, after);
     cairo_destroy(cr);
     cairo_surface_flush(surface);
 
-    int paper = brightness(pixel_at(surface, faint_x, paper_y));
-    int faint = brightness(pixel_at(surface, faint_x, line_y));
-    int crossing = brightness(pixel_at(surface, crossing_x, line_y));
+    guint32 paper_px = pixel_at(surface, faint_x, paper_y);
+    guint32 before_px = pixel_at(surface, faint_x, before_y);
+    guint32 after_px = pixel_at(surface, faint_x, after_y);
+    int paper = brightness(paper_px);
     int pencil = brightness(pixel_at(surface, mine_x, paper_y));
-    g_assert_cmpint(faint, <, paper - 20);
-    g_assert_cmpint(faint, >, pencil + 80);
-    g_assert_cmpint(crossing, ==, faint);
-    /* Lines on the current drawing stay full strength where they cross it. */
-    g_assert_cmpint(brightness(pixel_at(surface, mine_x, line_y)), ==, pencil);
+
+    /* Both show, faintly. */
+    g_assert_cmpint(brightness(before_px), <, paper - 20);
+    g_assert_cmpint(brightness(before_px), >, pencil + 80);
+    g_assert_cmpint(brightness(after_px), <, paper - 20);
+    g_assert_cmpint(brightness(after_px), >, pencil + 80);
+    /* In different tints: the one before red, the one after green. */
+    g_assert_cmpint(red(before_px), >, green(before_px) + 40);
+    g_assert_cmpint(green(after_px), >, red(after_px) + 40);
+    g_assert_cmpint(pixel_at(surface, crossing_x, before_y), ==, before_px);
+    /* Lines on the current drawing stay full strength where they cross them. */
+    g_assert_cmpint(brightness(pixel_at(surface, mine_x, before_y)), ==, pencil);
+    g_assert_cmpint(brightness(pixel_at(surface, mine_x, after_y)), ==, pencil);
+
+    /* Each side shows only when given. */
+    cr = cairo_create(surface);
+    render_sheet(cr, &rect, current, NULL, after);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    g_assert_cmpint(pixel_at(surface, faint_x, before_y), ==, paper_px);
+    g_assert_cmpint(pixel_at(surface, faint_x, after_y), ==, after_px);
 
     cr = cairo_create(surface);
-    render_sheet(cr, &rect, above, NULL);
+    render_sheet(cr, &rect, current, before, NULL);
     cairo_destroy(cr);
     cairo_surface_flush(surface);
-    g_assert_cmpint(brightness(pixel_at(surface, faint_x, line_y)), ==, paper);
+    g_assert_cmpint(pixel_at(surface, faint_x, before_y), ==, before_px);
+    g_assert_cmpint(pixel_at(surface, faint_x, after_y), ==, paper_px);
 
     shot_free(shot);
     cairo_surface_destroy(surface);
@@ -355,6 +409,7 @@ int main(int argc, char **argv)
     g_test_add_func("/shot/step-stops-at-ends", test_step_stops_at_ends);
     g_test_add_func("/shot/strokes-per-drawing", test_strokes_belong_to_their_drawing);
     g_test_add_func("/shot/previous-drawing", test_previous_drawing);
+    g_test_add_func("/shot/next-drawing", test_next_drawing);
     g_test_add_func("/undo/stroke", test_undo_redo_stroke);
     g_test_add_func("/undo/add-drawing", test_undo_redo_add_drawing);
     g_test_add_func("/undo/goes-to-drawing", test_undo_goes_to_the_drawing_changed);
@@ -363,6 +418,6 @@ int main(int argc, char **argv)
     g_test_add_func("/undo/edit-state", test_edit_state_tracks_saved_point);
     g_test_add_func("/render/paper-fit", test_paper_fits_at_four_by_three);
     g_test_add_func("/render/pencil", test_render_draws_pencil_on_paper);
-    g_test_add_func("/render/light-box", test_light_box_shows_drawing_underneath_faintly);
+    g_test_add_func("/render/light-box", test_light_box_shows_drawings_either_side);
     return g_test_run();
 }

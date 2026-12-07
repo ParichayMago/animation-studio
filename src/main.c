@@ -23,7 +23,7 @@ typedef struct {
 
     Stroke *stroke; /* stroke being drawn, or NULL */
 
-    gboolean light_box; /* show the previous drawing through the paper */
+    gboolean light_box; /* show the drawings before and after through the paper */
 } App;
 
 static PaperRect canvas_paper_rect(App *app)
@@ -106,7 +106,8 @@ static void ensure_cache(App *app)
     PaperRect rect = canvas_paper_rect(app);
     cairo_t *cr = cairo_create(app->sheet_cache);
     render_sheet(cr, &rect, shot_current_drawing(app->shot),
-                 app->light_box ? shot_previous_drawing(app->shot) : NULL);
+                 app->light_box ? shot_previous_drawing(app->shot) : NULL,
+                 app->light_box ? shot_next_drawing(app->shot) : NULL);
     cairo_destroy(cr);
     app->cache_valid = TRUE;
 }
@@ -570,7 +571,8 @@ static void create_window(App *app, GtkApplication *gtk_app)
     gtk_widget_set_tooltip_text(add_button,
                                 "Add a blank drawing after this one\n"
                                 "Step through drawings with \u2190 \u2192 or , .\n"
-                                "Press O to switch the light box on or off");
+                                "The drawing before shows through in red, the one after in green;\n"
+                                "press O to switch the light box on or off");
     /* Keep keyboard focus off the button so the arrow keys always flip drawings. */
     gtk_widget_set_can_focus(add_button, FALSE);
     g_signal_connect(add_button, "clicked", G_CALLBACK(on_add_drawing_clicked), app);

@@ -40,6 +40,9 @@ Drawing *shot_current_drawing(const Shot *shot);
 /* The drawing before the current one, or NULL on the first drawing. */
 Drawing *shot_previous_drawing(const Shot *shot);
 
+/* The drawing after the current one, or NULL on the last drawing. */
+Drawing *shot_next_drawing(const Shot *shot);
+
 /* Inserts a blank drawing right after the current one and makes it current.
  * Can be undone. */
 Drawing *shot_add_drawing(Shot *shot);

@@ -4,7 +4,11 @@
 
 #define DESK_MARGIN 24.0
 #define PENCIL_WIDTH 3.0 /* paper units */
-#define LIGHT_BOX_ALPHA 0.25
+#define LIGHT_BOX_ALPHA 0.35
+
+/* Light-box tints: the usual onion-skin colours, red behind and green ahead. */
+static const double BEFORE_TINT[3] = { 0.85, 0.15, 0.10 };
+static const double AFTER_TINT[3] = { 0.05, 0.60, 0.20 };
 
 PaperRect paper_rect_fit(double area_width, double area_height)
 {
@@ -70,8 +74,22 @@ static void render_strokes(cairo_t *cr, const Drawing *drawing)
         render_stroke(cr, g_ptr_array_index(drawing->strokes, i));
 }
 
+/* Paints a drawing faintly in one colour. The drawing is faded as a whole so
+ * that where its lines cross they don't darken. */
+static void render_light_box_drawing(cairo_t *cr, const Drawing *drawing, const double tint[3])
+{
+    if (drawing == NULL || drawing->strokes->len == 0)
+        return;
+    cairo_push_group(cr);
+    set_pencil(cr);
+    cairo_set_source_rgb(cr, tint[0], tint[1], tint[2]);
+    render_strokes(cr, drawing);
+    cairo_pop_group_to_source(cr);
+    cairo_paint_with_alpha(cr, LIGHT_BOX_ALPHA);
+}
+
 void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
-                  const Drawing *underneath)
+                  const Drawing *before, const Drawing *after)
 {
     cairo_save(cr);
 
@@ -87,17 +105,9 @@ void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
     cairo_fill(cr);
 
     enter_paper(cr, rect);
+    render_light_box_drawing(cr, before, BEFORE_TINT);
+    render_light_box_drawing(cr, after, AFTER_TINT);
     set_pencil(cr);
-
-    if (underneath != NULL && underneath->strokes->len > 0) {
-        /* Fade the drawing as a whole so crossing lines don't darken. */
-        cairo_push_group(cr);
-        render_strokes(cr, underneath);
-        cairo_pop_group_to_source(cr);
-        cairo_paint_with_alpha(cr, LIGHT_BOX_ALPHA);
-        set_pencil(cr);
-    }
-
     render_strokes(cr, drawing);
 
     cairo_restore(cr);

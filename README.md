@@ -29,8 +29,9 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | **Edit** menu, or `Ctrl+Z`       | Undo the last stroke or added drawing   |
 | `Ctrl+Shift+Z` or `Ctrl+Y`       | Redo what you just undid                |
 
-The light box starts on: the drawing before the one you are on shows faintly
-through the paper, so you can place the next drawing against it. The title bar
+The light box starts on: the drawings either side of the one you are on show
+faintly through the paper, the one before in red and the one after in green,
+so you can place a new drawing or an inbetween against them. The title bar
 shows which drawing you are on, and says when the light box is off.
 
 Undo and redo take you to the drawing they change, so you can see what went
