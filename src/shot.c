@@ -4,6 +4,7 @@ typedef enum {
     EDIT_ADD_STROKE,
     EDIT_ADD_DRAWING,
     EDIT_DELETE_DRAWING,
+    EDIT_SET_HOLD,
 } EditKind;
 
 typedef struct {
@@ -14,6 +15,9 @@ typedef struct {
      * what undo took away for an add, what the delete took away for a delete.
      * Owned, and freed if the edit is dropped from history. */
     gpointer removed;
+    /* For EDIT_SET_HOLD, the hold the drawing gets back when the edit is next
+     * undone or redone; each swaps it with the drawing's current hold. */
+    guint hold;
 } Edit;
 
 static void stroke_free(gpointer data)
@@ -27,6 +31,7 @@ static Drawing *drawing_new(void)
 {
     Drawing *drawing = g_new0(Drawing, 1);
     drawing->strokes = g_ptr_array_new_with_free_func(stroke_free);
+    drawing->hold = DEFAULT_HOLD;
     return drawing;
 }
 
@@ -97,9 +102,9 @@ Drawing *shot_next_drawing(const Shot *shot)
     return g_ptr_array_index(shot->drawings, shot->current + 1);
 }
 
-static void record_edit(Shot *shot, EditKind kind, guint drawing, gpointer removed)
+static void record_edit(Shot *shot, EditKind kind, guint drawing, gpointer removed, guint hold)
 {
-    Edit edit = { kind, drawing, ++shot->last_edit_id, removed };
+    Edit edit = { kind, drawing, ++shot->last_edit_id, removed, hold };
 
     g_array_set_size(shot->redo_stack, 0);
     g_array_append_val(shot->undo_stack, edit);
@@ -110,7 +115,7 @@ Drawing *shot_add_drawing(Shot *shot)
     Drawing *drawing = drawing_new();
     g_ptr_array_insert(shot->drawings, (gint)shot->current + 1, drawing);
     shot->current++;
-    record_edit(shot, EDIT_ADD_DRAWING, shot->current, NULL);
+    record_edit(shot, EDIT_ADD_DRAWING, shot->current, NULL, 0);
     return drawing;
 }
 
@@ -132,14 +137,36 @@ gboolean shot_delete_drawing(Shot *shot)
         return FALSE;
     guint index = shot->current;
     Drawing *drawing = take_drawing(shot, index);
-    record_edit(shot, EDIT_DELETE_DRAWING, index, drawing);
+    record_edit(shot, EDIT_DELETE_DRAWING, index, drawing, 0);
     return TRUE;
+}
+
+gboolean shot_set_hold(Shot *shot, guint index, int hold)
+{
+    if (index >= shot_count(shot))
+        return FALSE;
+    Drawing *drawing = g_ptr_array_index(shot->drawings, index);
+    guint new_hold = (guint)CLAMP(hold, MIN_HOLD, MAX_HOLD);
+
+    if (new_hold == drawing->hold)
+        return FALSE;
+    record_edit(shot, EDIT_SET_HOLD, index, NULL, drawing->hold);
+    drawing->hold = new_hold;
+    return TRUE;
+}
+
+gboolean shot_adjust_hold(Shot *shot, guint index, int delta)
+{
+    if (index >= shot_count(shot))
+        return FALSE;
+    Drawing *drawing = g_ptr_array_index(shot->drawings, index);
+    return shot_set_hold(shot, index, (int)drawing->hold + delta);
 }
 
 Stroke *shot_begin_stroke(Shot *shot, double x, double y)
 {
     Stroke *stroke = drawing_begin_stroke(shot_current_drawing(shot), x, y);
-    record_edit(shot, EDIT_ADD_STROKE, shot->current, NULL);
+    record_edit(shot, EDIT_ADD_STROKE, shot->current, NULL, 0);
     return stroke;
 }
 
@@ -162,6 +189,16 @@ static Edit pop_edit(GArray *stack)
     top->removed = NULL;
     g_array_set_size(stack, stack->len - 1);
     return edit;
+}
+
+static void swap_hold(Shot *shot, Edit *edit)
+{
+    Drawing *drawing = g_ptr_array_index(shot->drawings, edit->drawing);
+    guint hold = drawing->hold;
+
+    drawing->hold = edit->hold;
+    edit->hold = hold;
+    shot->current = edit->drawing;
 }
 
 /* Edits are undone newest first, so everything is as it was just after the
@@ -190,6 +227,9 @@ gboolean shot_undo(Shot *shot)
         edit.removed = NULL;
         shot->current = edit.drawing;
         break;
+    case EDIT_SET_HOLD:
+        swap_hold(shot, &edit);
+        break;
     }
     g_array_append_val(shot->redo_stack, edit);
     return TRUE;
@@ -217,6 +257,9 @@ gboolean shot_redo(Shot *shot)
         break;
     case EDIT_DELETE_DRAWING:
         edit.removed = take_drawing(shot, edit.drawing);
+        break;
+    case EDIT_SET_HOLD:
+        swap_hold(shot, &edit);
         break;
     }
     g_array_append_val(shot->undo_stack, edit);

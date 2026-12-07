@@ -5,13 +5,18 @@
 
 /* A shot is saved as one plain-text file:
  *
- *   animation-studio-shot 1
+ *   animation-studio-shot 2
  *   drawings 2
  *   drawing 1 strokes 1
+ *   hold 2
  *   stroke 1 points 3
  *   120.50 300.00
  *   ...one "x y" line per point, in paper units...
  *   drawing 2 strokes 0
+ *   hold 1
+ *
+ * "hold" is how many frames the drawing is shot for. Files of format 1 have
+ * no hold lines; their drawings are all held for DEFAULT_HOLD frames.
  *
  * Numbers always use '.' as the decimal point, whatever the locale. */
 

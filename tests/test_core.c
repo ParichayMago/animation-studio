@@ -2,6 +2,7 @@
 
 #include "render.h"
 #include "strip.h"
+#include "xsheet.h"
 #include "shot.h"
 
 static void test_new_shot_has_one_blank_drawing(void)
@@ -593,6 +594,197 @@ static void test_thumbnail_shows_lines(void)
     cairo_surface_destroy(surface);
 }
 
+static Drawing *drawing_at(const Shot *shot, guint index)
+{
+    return g_ptr_array_index(shot->drawings, index);
+}
+
+static void test_drawings_start_on_twos(void)
+{
+    Shot *shot = shot_new();
+    shot_add_drawing(shot);
+    shot_add_drawing(shot);
+
+    for (guint d = 0; d < 3; d++)
+        g_assert_cmpuint(drawing_at(shot, d)->hold, ==, 2);
+    g_assert_cmpuint(xsheet_frame_count(shot), ==, 6);
+    shot_free(shot);
+}
+
+static void test_set_hold_clamps_and_reports_change(void)
+{
+    Shot *shot = shot_new();
+
+    g_assert_true(shot_set_hold(shot, 0, 5));
+    g_assert_cmpuint(drawing_at(shot, 0)->hold, ==, 5);
+    g_assert_false(shot_set_hold(shot, 0, 5));
+    g_assert_true(shot_set_hold(shot, 0, 0));
+    g_assert_cmpuint(drawing_at(shot, 0)->hold, ==, MIN_HOLD);
+    g_assert_false(shot_adjust_hold(shot, 0, -1));
+    g_assert_true(shot_set_hold(shot, 0, 1000));
+    g_assert_cmpuint(drawing_at(shot, 0)->hold, ==, MAX_HOLD);
+    g_assert_false(shot_adjust_hold(shot, 0, +1));
+    g_assert_true(shot_adjust_hold(shot, 0, -1));
+    g_assert_cmpuint(drawing_at(shot, 0)->hold, ==, MAX_HOLD - 1);
+    g_assert_false(shot_set_hold(shot, 1, 3));
+    g_assert_false(shot_adjust_hold(shot, 1, 1));
+    shot_free(shot);
+}
+
+static void test_undo_redo_hold(void)
+{
+    Shot *shot = shot_new();
+    shot_add_drawing(shot);
+    shot_add_drawing(shot);
+    shot_go_to(shot, 0);
+    shot_forget_history(shot);
+    guint64 before = shot_edit_state(shot);
+
+    g_assert_true(shot_adjust_hold(shot, 1, +2));
+    g_assert_true(shot_adjust_hold(shot, 1, -3));
+    g_assert_cmpuint(drawing_at(shot, 1)->hold, ==, 1);
+    g_assert_cmpuint(shot_edit_state(shot), !=, before);
+    g_assert_cmpuint(shot->current, ==, 0); /* changing a hold leaves you where you are */
+
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(drawing_at(shot, 1)->hold, ==, 4);
+    g_assert_cmpuint(shot->current, ==, 1);
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(drawing_at(shot, 1)->hold, ==, 2);
+    g_assert_cmpuint(shot_edit_state(shot), ==, before);
+    g_assert_false(shot_can_undo(shot));
+
+    shot_go_to(shot, 2);
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(drawing_at(shot, 1)->hold, ==, 4);
+    g_assert_cmpuint(shot->current, ==, 1);
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(drawing_at(shot, 1)->hold, ==, 1);
+    g_assert_false(shot_can_redo(shot));
+    g_assert_cmpuint(drawing_at(shot, 0)->hold, ==, 2);
+    g_assert_cmpuint(drawing_at(shot, 2)->hold, ==, 2);
+    shot_free(shot);
+}
+
+static void test_hold_survives_delete_and_undo(void)
+{
+    Shot *shot = shot_new();
+    shot_add_drawing(shot);
+    shot_set_hold(shot, 1, 6);
+
+    g_assert_true(shot_delete_drawing(shot));
+    g_assert_cmpuint(xsheet_frame_count(shot), ==, 2);
+    g_assert_true(shot_undo(shot)); /* the delete */
+    g_assert_cmpuint(drawing_at(shot, 1)->hold, ==, 6);
+    g_assert_true(shot_undo(shot)); /* the hold */
+    g_assert_cmpuint(drawing_at(shot, 1)->hold, ==, 2);
+    g_assert_true(shot_redo(shot));
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(shot_count(shot), ==, 1);
+    g_assert_cmpuint(xsheet_frame_count(shot), ==, 2);
+    shot_free(shot);
+}
+
+static void test_new_drawing_after_held_one_starts_on_twos(void)
+{
+    Shot *shot = shot_new();
+    shot_set_hold(shot, 0, 9);
+    Drawing *added = shot_add_drawing(shot);
+
+    g_assert_cmpuint(added->hold, ==, DEFAULT_HOLD);
+    shot_free(shot);
+}
+
+/* Drawing 1 held 3 frames, drawing 2 held 1, drawing 3 held 2:
+ * frames 0-2 are drawing 1, frame 3 is drawing 2, frames 4-5 are drawing 3. */
+static Shot *make_timed_shot(void)
+{
+    Shot *shot = shot_new();
+    shot_add_drawing(shot);
+    shot_add_drawing(shot);
+    shot_set_hold(shot, 0, 3);
+    shot_set_hold(shot, 1, 1);
+    return shot;
+}
+
+static void test_xsheet_maps_frames_to_drawings(void)
+{
+    Shot *shot = make_timed_shot();
+    int expected[] = { 0, 0, 0, 1, 2, 2 };
+
+    g_assert_cmpuint(xsheet_frame_count(shot), ==, 6);
+    for (guint f = 0; f < 6; f++)
+        g_assert_cmpint(xsheet_drawing_at_frame(shot, f), ==, expected[f]);
+    g_assert_cmpint(xsheet_drawing_at_frame(shot, 6), ==, -1);
+    g_assert_cmpuint(xsheet_first_frame(shot, 0), ==, 0);
+    g_assert_cmpuint(xsheet_first_frame(shot, 1), ==, 3);
+    g_assert_cmpuint(xsheet_first_frame(shot, 2), ==, 4);
+    shot_free(shot);
+}
+
+static void test_playback_frame_follows_the_clock(void)
+{
+    /* 24 frames a second: each frame lasts 1/24 s, about 41667 us. */
+    g_assert_cmpuint(xsheet_frame_at_time(0, 6), ==, 0);
+    g_assert_cmpuint(xsheet_frame_at_time(41666, 6), ==, 0);
+    g_assert_cmpuint(xsheet_frame_at_time(41667, 6), ==, 1);
+    g_assert_cmpuint(xsheet_frame_at_time(250000, 6), ==, 0); /* 6 frames in: looped */
+    g_assert_cmpuint(xsheet_frame_at_time(G_USEC_PER_SEC, 48), ==, 24);
+    g_assert_cmpuint(xsheet_frame_at_time(G_USEC_PER_SEC, 24), ==, 0);
+    g_assert_cmpuint(xsheet_frame_at_time(-5, 6), ==, 0);
+    g_assert_cmpuint(xsheet_frame_at_time(123456789, 1), ==, 0);
+}
+
+static void test_xsheet_layout(void)
+{
+    g_assert_cmpint(xsheet_height(6), ==, 6 * XSHEET_ROW_HEIGHT);
+    g_assert_cmpint(xsheet_frame_at(6, 0), ==, 0);
+    g_assert_cmpint(xsheet_frame_at(6, XSHEET_ROW_HEIGHT - 0.5), ==, 0);
+    g_assert_cmpint(xsheet_frame_at(6, XSHEET_ROW_HEIGHT), ==, 1);
+    g_assert_cmpint(xsheet_frame_at(6, 6 * XSHEET_ROW_HEIGHT - 1), ==, 5);
+    g_assert_cmpint(xsheet_frame_at(6, 6 * XSHEET_ROW_HEIGHT), ==, -1);
+    g_assert_cmpint(xsheet_frame_at(6, -1), ==, -1);
+
+    XSheetRect shorter = xsheet_button_rect(3, XSHEET_PART_SHORTER);
+    XSheetRect longer = xsheet_button_rect(3, XSHEET_PART_LONGER);
+    g_assert_cmpfloat(shorter.x + shorter.width, <=, longer.x);
+    g_assert_cmpfloat(longer.x + longer.width, <=, XSHEET_WIDTH);
+    g_assert_cmpfloat(shorter.y, >=, xsheet_row_rect(3).y);
+    g_assert_cmpfloat(shorter.y + shorter.height, <=, xsheet_row_rect(4).y);
+}
+
+static void test_xsheet_click_finds_row_and_buttons(void)
+{
+    Shot *shot = make_timed_shot();
+    XSheetRect shorter = xsheet_button_rect(0, XSHEET_PART_SHORTER);
+    XSheetRect longer = xsheet_button_rect(0, XSHEET_PART_LONGER);
+    double mid_row = XSHEET_ROW_HEIGHT / 2.0;
+
+    /* A held frame is part of its drawing, and its row has no buttons. */
+    XSheetHit hit = xsheet_hit(shot, 5, 2 * XSHEET_ROW_HEIGHT + mid_row);
+    g_assert_cmpint(hit.part, ==, XSHEET_PART_ROW);
+    g_assert_cmpint(hit.drawing, ==, 0);
+    hit = xsheet_hit(shot, longer.x + 2, 2 * XSHEET_ROW_HEIGHT + mid_row);
+    g_assert_cmpint(hit.part, ==, XSHEET_PART_ROW);
+
+    hit = xsheet_hit(shot, shorter.x + 2, mid_row);
+    g_assert_cmpint(hit.part, ==, XSHEET_PART_SHORTER);
+    g_assert_cmpint(hit.drawing, ==, 0);
+    hit = xsheet_hit(shot, longer.x + 2, mid_row);
+    g_assert_cmpint(hit.part, ==, XSHEET_PART_LONGER);
+
+    /* Drawing 3 first appears on frame 5, so its buttons are on row 4. */
+    longer = xsheet_button_rect(4, XSHEET_PART_LONGER);
+    hit = xsheet_hit(shot, longer.x + 2, 4 * XSHEET_ROW_HEIGHT + mid_row);
+    g_assert_cmpint(hit.part, ==, XSHEET_PART_LONGER);
+    g_assert_cmpint(hit.drawing, ==, 2);
+
+    hit = xsheet_hit(shot, 5, 6 * XSHEET_ROW_HEIGHT + mid_row);
+    g_assert_cmpint(hit.part, ==, XSHEET_PART_NONE);
+    g_assert_cmpint(hit.drawing, ==, -1);
+    shot_free(shot);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -619,5 +811,14 @@ int main(int argc, char **argv)
     g_test_add_func("/strip/click", test_strip_click_finds_drawing);
     g_test_add_func("/render/thumbnail", test_thumbnail_shows_lines);
     g_test_add_func("/render/light-box", test_light_box_shows_drawings_either_side);
+    g_test_add_func("/hold/start-on-twos", test_drawings_start_on_twos);
+    g_test_add_func("/hold/set-and-clamp", test_set_hold_clamps_and_reports_change);
+    g_test_add_func("/hold/undo-redo", test_undo_redo_hold);
+    g_test_add_func("/hold/delete-and-undo", test_hold_survives_delete_and_undo);
+    g_test_add_func("/hold/new-drawing", test_new_drawing_after_held_one_starts_on_twos);
+    g_test_add_func("/xsheet/frames-to-drawings", test_xsheet_maps_frames_to_drawings);
+    g_test_add_func("/xsheet/playback-clock", test_playback_frame_follows_the_clock);
+    g_test_add_func("/xsheet/layout", test_xsheet_layout);
+    g_test_add_func("/xsheet/click", test_xsheet_click_finds_row_and_buttons);
     return g_test_run();
 }

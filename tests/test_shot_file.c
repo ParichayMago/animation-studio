@@ -14,6 +14,8 @@ static Shot *make_ball_shot(void)
     shot_add_drawing(shot);                                    /* left blank */
     Stroke *line = drawing_begin_stroke(shot_add_drawing(shot), 0, 0);
     stroke_add_point(line, PAPER_WIDTH, PAPER_HEIGHT);
+    shot_set_hold(shot, 0, 1);
+    shot_set_hold(shot, 2, 7);
     shot_go_to(shot, 1);
     return shot;
 }
@@ -25,6 +27,7 @@ static void assert_same_shot(const Shot *a, const Shot *b)
         const Drawing *da = g_ptr_array_index(a->drawings, d);
         const Drawing *db = g_ptr_array_index(b->drawings, d);
         g_assert_cmpuint(da->strokes->len, ==, db->strokes->len);
+        g_assert_cmpuint(da->hold, ==, db->hold);
         for (guint s = 0; s < da->strokes->len; s++) {
             const Stroke *sa = g_ptr_array_index(da->strokes, s);
             const Stroke *sb = g_ptr_array_index(db->strokes, s);
@@ -67,16 +70,19 @@ static void test_text_format(void)
     Stroke *stroke = drawing_begin_stroke(shot_current_drawing(shot), 1.5, 2);
     stroke_add_point(stroke, 3, 4.25);
     shot_add_drawing(shot);
+    shot_set_hold(shot, 1, 3);
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 1\n"
+                    "animation-studio-shot 2\n"
                     "drawings 2\n"
                     "drawing 1 strokes 1\n"
+                    "hold 2\n"
                     "stroke 1 points 2\n"
                     "1.50 2.00\n"
                     "3.00 4.25\n"
-                    "drawing 2 strokes 0\n");
+                    "drawing 2 strokes 0\n"
+                    "hold 3\n");
     g_free(text);
     shot_free(shot);
 }
@@ -108,6 +114,39 @@ static void test_numbers_ignore_locale(void)
     g_free(text);
     shot_free(shot);
     g_free(saved);
+}
+
+static void test_format_one_files_start_on_twos(void)
+{
+    GError *error = NULL;
+    Shot *shot = shot_from_text("animation-studio-shot 1\n"
+                                "drawings 2\n"
+                                "drawing 1 strokes 0\n"
+                                "drawing 2 strokes 0\n",
+                                &error);
+
+    g_assert_no_error(error);
+    g_assert_cmpuint(shot_count(shot), ==, 2);
+    for (guint d = 0; d < 2; d++)
+        g_assert_cmpuint(((Drawing *)g_ptr_array_index(shot->drawings, d))->hold, ==, 2);
+    g_assert_false(shot_can_undo(shot));
+    shot_free(shot);
+}
+
+static void test_holds_round_trip(void)
+{
+    Shot *shot = make_ball_shot();
+    char *text = shot_to_text(shot);
+    GError *error = NULL;
+    Shot *copy = shot_from_text(text, &error);
+
+    g_assert_no_error(error);
+    g_assert_cmpuint(((Drawing *)g_ptr_array_index(copy->drawings, 0))->hold, ==, 1);
+    g_assert_cmpuint(((Drawing *)g_ptr_array_index(copy->drawings, 1))->hold, ==, 2);
+    g_assert_cmpuint(((Drawing *)g_ptr_array_index(copy->drawings, 2))->hold, ==, 7);
+    g_free(text);
+    shot_free(copy);
+    shot_free(shot);
 }
 
 static void test_crlf_and_trailing_blank_lines(void)
@@ -159,10 +198,24 @@ static void test_rejects_bad_files(void)
                    "Line 4");
 }
 
+static void test_rejects_bad_holds(void)
+{
+    const char *head = "animation-studio-shot 2\ndrawings 1\ndrawing 1 strokes 0\n";
+    const char *bad[] = { "", "hold\n", "hold 0\n", "hold 100\n", "hold -2\n", "hold +2\n",
+                          "hold two\n", "hold 2 \n", "hold 99999999999999999999\n",
+                          "stroke 1 points 1\n" };
+
+    for (gsize i = 0; i < G_N_ELEMENTS(bad); i++) {
+        char *text = g_strconcat(head, bad[i], NULL);
+        expect_invalid(text, i == 0 ? "ends too early" : "Line 4");
+        g_free(text);
+    }
+}
+
 static void test_rejects_newer_version(void)
 {
     GError *error = NULL;
-    Shot *shot = shot_from_text("animation-studio-shot 2\ndrawings 1\n", &error);
+    Shot *shot = shot_from_text("animation-studio-shot 3\ndrawings 1\n", &error);
 
     g_assert_null(shot);
     g_assert_error(error, SHOT_FILE_ERROR, SHOT_FILE_ERROR_NEWER_VERSION);
@@ -237,6 +290,9 @@ int main(int argc, char **argv)
     g_test_add_func("/shot-file/round-trip", test_text_round_trip);
     g_test_add_func("/shot-file/format", test_text_format);
     g_test_add_func("/shot-file/locale", test_numbers_ignore_locale);
+    g_test_add_func("/shot-file/format-one", test_format_one_files_start_on_twos);
+    g_test_add_func("/shot-file/holds", test_holds_round_trip);
+    g_test_add_func("/shot-file/bad-holds", test_rejects_bad_holds);
     g_test_add_func("/shot-file/crlf", test_crlf_and_trailing_blank_lines);
     g_test_add_func("/shot-file/bad-files", test_rejects_bad_files);
     g_test_add_func("/shot-file/newer-version", test_rejects_newer_version);

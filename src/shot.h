@@ -17,16 +17,22 @@ typedef struct {
     GArray *points; /* of Point */
 } Stroke;
 
+/* Every drawing starts on twos: shot for two frames. */
+#define DEFAULT_HOLD 2
+#define MIN_HOLD 1
+#define MAX_HOLD 99
+
 typedef struct {
     GPtrArray *strokes; /* of Stroke*, owned */
+    guint hold;         /* frames it is shot for, MIN_HOLD to MAX_HOLD */
 } Drawing;
 
 typedef struct {
     GPtrArray *drawings; /* of Drawing*, owned; never empty */
     guint current;
 
-    /* Undo history, oldest first. Only shot_begin_stroke, shot_add_drawing and
-     * shot_delete_drawing record edits, so anything else that changes drawings
+    /* Undo history, oldest first. Only shot_begin_stroke, shot_add_drawing,
+     * shot_delete_drawing and shot_set_hold record edits, so anything else that changes drawings
      * must forget it. */
     GArray *undo_stack; /* of Edit (private to shot.c) */
     GArray *redo_stack; /* most recently undone last */
@@ -53,6 +59,12 @@ Drawing *shot_add_drawing(Shot *shot);
  * only drawing, since a shot always has at least one. */
 gboolean shot_delete_drawing(Shot *shot);
 gboolean shot_can_delete_drawing(const Shot *shot);
+
+/* Sets how many frames the drawing at index is shot for, clamped to
+ * MIN_HOLD..MAX_HOLD. Can be undone. Returns FALSE, doing nothing, if index is
+ * out of range or the hold would not change. */
+gboolean shot_set_hold(Shot *shot, guint index, int hold);
+gboolean shot_adjust_hold(Shot *shot, guint index, int delta);
 
 /* Starts a stroke on the current drawing. Can be undone; points added to the
  * stroke later are undone with it. */

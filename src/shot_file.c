@@ -5,7 +5,7 @@
 #include <string.h>
 
 #define MAGIC "animation-studio-shot"
-#define VERSION 1
+#define VERSION 2
 
 G_DEFINE_QUARK(animation-studio-shot-file-error, shot_file_error)
 
@@ -24,6 +24,7 @@ char *shot_to_text(const Shot *shot)
     for (guint d = 0; d < shot_count(shot); d++) {
         const Drawing *drawing = g_ptr_array_index(shot->drawings, d);
         g_string_append_printf(out, "drawing %u strokes %u\n", d + 1, drawing->strokes->len);
+        g_string_append_printf(out, "hold %u\n", drawing->hold);
         for (guint s = 0; s < drawing->strokes->len; s++) {
             const Stroke *stroke = g_ptr_array_index(drawing->strokes, s);
             g_string_append_printf(out, "stroke %u points %u\n", s + 1, stroke->points->len);
@@ -43,6 +44,7 @@ typedef struct {
     char **lines;
     guint count;
     guint next;
+    int version;
 } Reader;
 
 static gboolean fail(GError **error, const Reader *reader, const char *what)
@@ -114,6 +116,22 @@ static gboolean read_drawing(Reader *reader, Drawing *drawing, guint index, GErr
 
     if (!read_header(reader, "drawing", index, "strokes", &strokes, error))
         return FALSE;
+    if (reader->version >= 2) {
+        const char *line = next_line(reader);
+        char *end = NULL;
+        guint64 hold = 0;
+
+        if (line != NULL && strncmp(line, "hold ", 5) == 0 && g_ascii_isdigit(line[5]))
+            hold = g_ascii_strtoull(line + 5, &end, 10);
+        if (end == NULL || *end != '\0' || hold < MIN_HOLD || hold > MAX_HOLD) {
+            char *expected = g_strdup_printf("\u201chold <number>\u201d, from %d to %d",
+                                             MIN_HOLD, MAX_HOLD);
+            fail(error, reader, expected);
+            g_free(expected);
+            return FALSE;
+        }
+        drawing->hold = (guint)hold;
+    }
     for (guint s = 1; s <= strokes; s++) {
         guint points;
         Point pt;
@@ -147,6 +165,7 @@ static gboolean read_shot(Reader *reader, Shot *shot, GError **error)
                     "This is not an Animation Studio shot.");
         return FALSE;
     }
+    reader->version = version;
     if (version > VERSION) {
         g_set_error(error, SHOT_FILE_ERROR, SHOT_FILE_ERROR_NEWER_VERSION,
                     "This shot was saved by a newer version of Animation Studio "
