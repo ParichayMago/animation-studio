@@ -17,6 +17,9 @@ typedef struct {
 
 PaperRect paper_rect_fit(double area_width, double area_height);
 
+/* A sheet of paper of the given width with its top-left corner at x, y. */
+PaperRect paper_rect_place(double x, double y, double width);
+
 void paper_to_area(const PaperRect *rect, double px, double py, double *ax, double *ay);
 void area_to_paper(const PaperRect *rect, double ax, double ay, double *px, double *py);
 
@@ -25,6 +28,13 @@ void area_to_paper(const PaperRect *rect, double ax, double ay, double *px, doub
  * paper as they would on a light box, tinted so they can be told apart. */
 void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
                   const Drawing *before, const Drawing *after);
+
+/* Paints a small picture of drawing on its sheet, with no desk around it and
+ * nothing showing through. Lines are kept thick enough to see. */
+void render_thumbnail(cairo_t *cr, const PaperRect *rect, const Drawing *drawing);
+
+/* The grey of the desk the paper lies on. */
+#define DESK_RGB 0.33, 0.34, 0.36
 
 /* Paints one pencil segment, in paper units, onto an already-rendered sheet.
  * Use it to extend a stroke as it is drawn without repainting the rest. */

@@ -3,6 +3,7 @@
 #include "render.h"
 #include "shot.h"
 #include "shot_file.h"
+#include "strip.h"
 
 typedef struct {
     Shot *shot;
@@ -12,6 +13,8 @@ typedef struct {
     GtkWidget *window;
     GtkWidget *header;
     GtkWidget *canvas;
+    GtkWidget *strip;          /* numbered thumbnails of every drawing */
+    GtkWidget *strip_scroller; /* scrolls the strip */
 
     /* The current drawing as it looks on screen, so a stroke in progress only
      * has to paint its newest segment. Rebuilt when the size or drawing changes. */
@@ -64,11 +67,36 @@ static void update_title(App *app)
     g_free(subtitle);
 }
 
+static void scroll_strip_to_current(App *app)
+{
+    GtkAdjustment *adj =
+        gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(app->strip_scroller));
+    PaperRect thumb = strip_thumb_rect(app->shot->current);
+
+    gtk_adjustment_clamp_page(adj, thumb.y - STRIP_GAP, thumb.y + thumb.height + STRIP_GAP);
+}
+
+/* Once the strip has grown to fit a new drawing, the scroller learns its new
+ * height; only then can it scroll down to a drawing added at the end. */
+static void on_strip_adjustment_changed(GtkAdjustment *adj, gpointer user_data)
+{
+    (void)adj;
+    scroll_strip_to_current(user_data);
+}
+
+static void update_strip(App *app)
+{
+    gtk_widget_set_size_request(app->strip, STRIP_WIDTH, strip_height(shot_count(app->shot)));
+    gtk_widget_queue_draw(app->strip);
+    scroll_strip_to_current(app);
+}
+
 static void show_current_drawing(App *app)
 {
     app->stroke = NULL;
     app->cache_valid = FALSE;
     update_title(app);
+    update_strip(app);
     gtk_widget_queue_draw(app->canvas);
 }
 
@@ -217,7 +245,79 @@ static gboolean on_canvas_button_release(GtkWidget *widget, GdkEventButton *even
 
     if (event->button != GDK_BUTTON_PRIMARY)
         return FALSE;
+    if (app->stroke != NULL) {
+        /* The thumbnail catches up when the stroke is finished rather than on
+         * every movement, which would redraw the whole drawing each time. */
+        PaperRect thumb = strip_thumb_rect(app->shot->current);
+        gtk_widget_queue_draw_area(app->strip, 0, (int)thumb.y - STRIP_GAP, STRIP_WIDTH,
+                                   (int)thumb.height + 2 * STRIP_GAP);
+    }
     app->stroke = NULL;
+    return TRUE;
+}
+
+static void draw_strip_number(GtkWidget *widget, cairo_t *cr, guint index, gboolean current,
+                              const PaperRect *thumb)
+{
+    char *markup = g_strdup_printf(current ? "<b>%u</b>" : "%u", index + 1);
+    PangoLayout *layout = gtk_widget_create_pango_layout(widget, NULL);
+    int width, height;
+
+    pango_layout_set_markup(layout, markup, -1);
+    pango_layout_get_pixel_size(layout, &width, &height);
+    if (current)
+        cairo_set_source_rgb(cr, 1, 1, 1);
+    else
+        cairo_set_source_rgb(cr, 0.80, 0.81, 0.83);
+    cairo_move_to(cr, thumb->x - 6 - width, thumb->y + (thumb->height - height) / 2);
+    pango_cairo_show_layout(cr, layout);
+
+    g_object_unref(layout);
+    g_free(markup);
+}
+
+static gboolean on_strip_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data)
+{
+    App *app = user_data;
+    guint count = shot_count(app->shot);
+    double x1, y1, x2, y2;
+
+    cairo_set_source_rgb(cr, DESK_RGB);
+    cairo_paint(cr);
+
+    cairo_clip_extents(cr, &x1, &y1, &x2, &y2);
+    int first = MAX(strip_index_at(count, y1), 0);
+    int last = strip_index_at(count, y2);
+    if (last < 0)
+        last = (int)count - 1;
+
+    for (int i = first; i <= last; i++) {
+        PaperRect thumb = strip_thumb_rect((guint)i);
+        gboolean current = (guint)i == app->shot->current;
+
+        if (current) {
+            cairo_set_source_rgb(cr, 1.0, 0.70, 0.15);
+            cairo_rectangle(cr, thumb.x - 4, thumb.y - 4, thumb.width + 8, thumb.height + 8);
+            cairo_fill(cr);
+        }
+        render_thumbnail(cr, &thumb, g_ptr_array_index(app->shot->drawings, i));
+        draw_strip_number(widget, cr, (guint)i, current, &thumb);
+    }
+    return TRUE;
+}
+
+static gboolean on_strip_button_press(GtkWidget *widget, GdkEventButton *event,
+                                      gpointer user_data)
+{
+    App *app = user_data;
+    (void)widget;
+
+    if (event->button != GDK_BUTTON_PRIMARY || event->type != GDK_BUTTON_PRESS)
+        return FALSE;
+
+    int index = strip_index_at(shot_count(app->shot), event->y);
+    if (index >= 0 && shot_go_to(app->shot, (guint)index))
+        show_current_drawing(app);
     return TRUE;
 }
 
@@ -591,12 +691,35 @@ static void create_window(App *app, GtkApplication *gtk_app)
     g_signal_connect(app->canvas, "motion-notify-event", G_CALLBACK(on_canvas_motion), app);
     g_signal_connect(app->canvas, "button-release-event",
                      G_CALLBACK(on_canvas_button_release), app);
-    gtk_container_add(GTK_CONTAINER(app->window), app->canvas);
+
+    app->strip = gtk_drawing_area_new();
+    gtk_widget_add_events(app->strip, GDK_BUTTON_PRESS_MASK);
+    gtk_widget_set_tooltip_text(app->strip, "Click a drawing to go to it");
+    g_signal_connect(app->strip, "draw", G_CALLBACK(on_strip_draw), app);
+    g_signal_connect(app->strip, "button-press-event", G_CALLBACK(on_strip_button_press), app);
+
+    app->strip_scroller = gtk_scrolled_window_new(NULL, NULL);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(app->strip_scroller), GTK_POLICY_NEVER,
+                                   GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(app->strip_scroller),
+                                                    TRUE);
+    gtk_container_add(GTK_CONTAINER(app->strip_scroller), app->strip);
+    g_signal_connect(gtk_scrolled_window_get_vadjustment(
+                         GTK_SCROLLED_WINDOW(app->strip_scroller)),
+                     "changed", G_CALLBACK(on_strip_adjustment_changed), app);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_box_pack_start(GTK_BOX(box), app->strip_scroller, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_VERTICAL), FALSE, FALSE,
+                       0);
+    gtk_box_pack_start(GTK_BOX(box), app->canvas, TRUE, TRUE, 0);
+    gtk_container_add(GTK_CONTAINER(app->window), box);
 
     g_signal_connect(app->window, "key-press-event", G_CALLBACK(on_window_key_press), app);
     g_signal_connect(app->window, "delete-event", G_CALLBACK(on_window_delete), app);
 
     update_title(app);
+    update_strip(app);
     gtk_widget_show_all(app->window);
 }
 

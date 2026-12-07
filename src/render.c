@@ -5,10 +5,17 @@
 #define DESK_MARGIN 24.0
 #define PENCIL_WIDTH 3.0 /* paper units */
 #define LIGHT_BOX_ALPHA 0.35
+#define THUMBNAIL_MIN_LINE 1.0 /* pixels */
 
 /* Light-box tints: the usual onion-skin colours, red behind and green ahead. */
 static const double BEFORE_TINT[3] = { 0.85, 0.15, 0.10 };
 static const double AFTER_TINT[3] = { 0.05, 0.60, 0.20 };
+
+PaperRect paper_rect_place(double x, double y, double width)
+{
+    PaperRect rect = { x, y, width, width * PAPER_HEIGHT / PAPER_WIDTH, width / PAPER_WIDTH };
+    return rect;
+}
 
 PaperRect paper_rect_fit(double area_width, double area_height)
 {
@@ -88,21 +95,27 @@ static void render_light_box_drawing(cairo_t *cr, const Drawing *drawing, const 
     cairo_paint_with_alpha(cr, LIGHT_BOX_ALPHA);
 }
 
-void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
-                  const Drawing *before, const Drawing *after)
+static void paint_paper(cairo_t *cr, const PaperRect *rect)
 {
-    cairo_save(cr);
-
-    cairo_set_source_rgb(cr, 0.33, 0.34, 0.36);
-    cairo_paint(cr);
+    double shadow = MIN(rect->width / 300, 1.0);
 
     cairo_set_source_rgba(cr, 0, 0, 0, 0.35);
-    cairo_rectangle(cr, rect->x + 3, rect->y + 4, rect->width, rect->height);
+    cairo_rectangle(cr, rect->x + 3 * shadow, rect->y + 4 * shadow, rect->width, rect->height);
     cairo_fill(cr);
 
     cairo_set_source_rgb(cr, 0.98, 0.97, 0.94);
     cairo_rectangle(cr, rect->x, rect->y, rect->width, rect->height);
     cairo_fill(cr);
+}
+
+void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
+                  const Drawing *before, const Drawing *after)
+{
+    cairo_save(cr);
+
+    cairo_set_source_rgb(cr, DESK_RGB);
+    cairo_paint(cr);
+    paint_paper(cr, rect);
 
     enter_paper(cr, rect);
     render_light_box_drawing(cr, before, BEFORE_TINT);
@@ -110,6 +123,18 @@ void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
     set_pencil(cr);
     render_strokes(cr, drawing);
 
+    cairo_restore(cr);
+}
+
+void render_thumbnail(cairo_t *cr, const PaperRect *rect, const Drawing *drawing)
+{
+    cairo_save(cr);
+    paint_paper(cr, rect);
+    enter_paper(cr, rect);
+    set_pencil(cr);
+    /* At this size a true-to-scale pencil line would be too thin to see. */
+    cairo_set_line_width(cr, MAX(PENCIL_WIDTH, THUMBNAIL_MIN_LINE / rect->scale));
+    render_strokes(cr, drawing);
     cairo_restore(cr);
 }
 

@@ -23,6 +23,7 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | `←` or `,`                       | Go to the previous drawing              |
 | `→` or `.`                       | Go to the next drawing                  |
 | `Home` / `End`                   | Go to the first / last drawing          |
+| Click a picture in the left strip | Go to that drawing                     |
 | `O`                              | Switch the light box off or back on     |
 | **File** menu, or `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` | New, Open, Save, Save As |
 | `Ctrl+Q`                         | Quit                                    |
@@ -33,6 +34,10 @@ The light box starts on: the drawings either side of the one you are on show
 faintly through the paper, the one before in red and the one after in green,
 so you can place a new drawing or an inbetween against them. The title bar
 shows which drawing you are on, and says when the light box is off.
+
+The strip down the left of the window has a small numbered picture of every
+drawing, with the one you are on framed in orange. It scrolls to keep that
+drawing in view.
 
 Undo and redo take you to the drawing they change, so you can see what went
 away or came back. Undo goes back as far as when the shot was opened; drawing
@@ -48,6 +53,7 @@ to save first. The file is plain text, described at the top of
 
 - `src/shot.c` – the drawings in a shot and the pencil strokes on each one
 - `src/shot_file.c` – saving a shot to a file and reading it back
+- `src/strip.c` – where each picture sits in the strip down the left
 - `src/render.c` – fitting the 4:3 sheet into the window and drawing it with cairo
 - `src/main.c` – the GTK window, mouse and keyboard handling
 - `tests/` – tests for everything outside `main.c`, run by CTest

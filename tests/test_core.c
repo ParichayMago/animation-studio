@@ -1,6 +1,7 @@
 #include <math.h>
 
 #include "render.h"
+#include "strip.h"
 #include "shot.h"
 
 static void test_new_shot_has_one_blank_drawing(void)
@@ -401,6 +402,70 @@ static void test_light_box_shows_drawings_either_side(void)
     cairo_surface_destroy(surface);
 }
 
+static void test_strip_layout(void)
+{
+    g_assert_cmpint(STRIP_THUMB_WIDTH * 3, ==, STRIP_THUMB_HEIGHT * 4);
+    g_assert_cmpint(strip_height(0), ==, STRIP_GAP);
+    g_assert_cmpint(strip_height(9), ==, STRIP_GAP + 9 * (STRIP_THUMB_HEIGHT + STRIP_GAP));
+
+    PaperRect first = strip_thumb_rect(0);
+    PaperRect ninth = strip_thumb_rect(8);
+    g_assert_cmpfloat(first.y, ==, STRIP_GAP);
+    g_assert_cmpfloat(first.x, ==, STRIP_GAP + STRIP_NUMBER_WIDTH);
+    g_assert_cmpfloat(first.x + first.width + STRIP_GAP, ==, STRIP_WIDTH);
+    g_assert_cmpfloat(first.height, ==, STRIP_THUMB_HEIGHT);
+    g_assert_cmpfloat(ninth.y + ninth.height + STRIP_GAP, ==, strip_height(9));
+}
+
+static void test_strip_click_finds_drawing(void)
+{
+    for (guint i = 0; i < 9; i++) {
+        PaperRect thumb = strip_thumb_rect(i);
+        g_assert_cmpint(strip_index_at(9, thumb.y), ==, (int)i);
+        g_assert_cmpint(strip_index_at(9, thumb.y + thumb.height / 2), ==, (int)i);
+        g_assert_cmpint(strip_index_at(9, thumb.y + thumb.height - 1), ==, (int)i);
+        /* Just inside the gap below still belongs to this row. */
+        g_assert_cmpint(strip_index_at(9, thumb.y + thumb.height + 1), ==, (int)i);
+    }
+    g_assert_cmpint(strip_index_at(9, 0), ==, -1);
+    g_assert_cmpint(strip_index_at(9, strip_height(9) + 50), ==, -1);
+    g_assert_cmpint(strip_index_at(3, strip_thumb_rect(3).y + 5), ==, -1);
+    g_assert_cmpint(strip_index_at(0, 50), ==, -1);
+}
+
+static void test_thumbnail_shows_lines(void)
+{
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 200, 140);
+    PaperRect thumb = paper_rect_place(10, 10, STRIP_THUMB_WIDTH);
+    Shot *shot = shot_new();
+    Stroke *across = drawing_begin_stroke(shot_current_drawing(shot), 0, PAPER_HEIGHT / 2);
+    stroke_add_point(across, PAPER_WIDTH, PAPER_HEIGHT / 2);
+
+    cairo_t *cr = cairo_create(surface);
+    cairo_set_source_rgb(cr, 0, 0, 0);
+    cairo_paint(cr);
+    render_thumbnail(cr, &thumb, shot_current_drawing(shot));
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+
+    int mid_x = (int)(thumb.x + thumb.width / 2);
+    int line_y = (int)(thumb.y + thumb.height / 2);
+    int paper = brightness(pixel_at(surface, mid_x, (int)thumb.y + 5));
+    /* The line darkens its row of pixels clearly, though true to scale it would
+     * be a fifth of a pixel wide. */
+    int darkest = MIN(brightness(pixel_at(surface, mid_x, line_y - 1)),
+                      brightness(pixel_at(surface, mid_x, line_y)));
+    g_assert_cmpint(paper, >, 230);
+    g_assert_cmpint(darkest, <, paper - 60);
+    /* Nothing painted outside the sheet and its shadow. */
+    g_assert_cmpint(brightness(pixel_at(surface, 5, 5)), ==, 0);
+    g_assert_cmpint(brightness(pixel_at(surface, (int)(thumb.x + thumb.width + 4), line_y)), ==,
+                    0);
+
+    shot_free(shot);
+    cairo_surface_destroy(surface);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -418,6 +483,9 @@ int main(int argc, char **argv)
     g_test_add_func("/undo/edit-state", test_edit_state_tracks_saved_point);
     g_test_add_func("/render/paper-fit", test_paper_fits_at_four_by_three);
     g_test_add_func("/render/pencil", test_render_draws_pencil_on_paper);
+    g_test_add_func("/strip/layout", test_strip_layout);
+    g_test_add_func("/strip/click", test_strip_click_finds_drawing);
+    g_test_add_func("/render/thumbnail", test_thumbnail_shows_lines);
     g_test_add_func("/render/light-box", test_light_box_shows_drawings_either_side);
     return g_test_run();
 }
