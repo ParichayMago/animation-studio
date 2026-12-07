@@ -22,6 +22,7 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | **Pencil** / **Eraser** / **Fill** in the title bar, or `E` / `F` | Switch between drawing, erasing and filling with colour |
 | Click a colour under the paper     | Pick the colour the pencil draws in and fills are poured in |
 | Click inside a closed shape with **Fill** | Pour the picked colour into it, under the lines |
+| Right-click, or `Shift`+click, with **Fill**; or click **Take colour off** under the paper and then a shape | Take the colour back out of the shape, leaving its lines |
 | Click **Add Drawing**            | Add a blank drawing after this one      |
 | Click **Add Level**, or **Edit** → **Add Level** | Add a level above this one, with its own drawings and its own column on the sheet |
 | Click a level's name above the sheet, or a cell in its column; `Page Up` / `Page Down` | Pick the level above / below to draw on |
@@ -147,7 +148,14 @@ find the gap. Only the free ends of lines are joined this way, so two lines that
 are never joined to each other, and a line's own bends and hooks near its end don't join it up. A shape drawn inside another is left out of the outer one's
 colour. Only the lines of the drawing and level you are on count, and the colour goes on that
 drawing alone. Clicking on a line itself beeps and does nothing, as it does on a hidden or locked
-level. Filling a shape again paints the new colour over the old, one undo each. The eraser rubs
+level. Filling a shape again paints the new colour over the old, one undo each.
+To take the colour back out of a shape, right-click it or `Shift`+click it with **Fill**, or
+click **Take colour off** under the paper (it turns **Fill** on, and stays on until you pick a
+colour or another tool) and then click the shape. That removes the newest colour painted where
+you clicked, whole, and leaves the lines; click again to take off the colour under it, if the
+shape was poured more than once. It works on shots opened from a file just as on colour poured a
+moment ago, it is one undo, and it beeps where there is no colour. Like filling it only touches
+the drawing and level you are on, and a locked level refuses it. The eraser rubs
 out lines only, so colour stays where it was poured. The strip's pictures and playback show the
 colour; the light box shows only lines, so the colour of the drawings either side doesn't get in
 the way. The picked colour isn't saved with the shot, but the colours of the lines and fills are.

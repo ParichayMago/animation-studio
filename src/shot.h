@@ -153,7 +153,7 @@ gboolean shot_set_level_hidden(Shot *shot, guint level, gboolean hidden);
 gboolean shot_set_level_locked(Shot *shot, guint level, gboolean locked);
 
 /* Whether the selected level is locked, so that the edits below to its drawings
- * and column (shot_begin_stroke, shot_begin_erase, shot_fill, shot_add_drawing, shot_delete_drawing,
+ * and column (shot_begin_stroke, shot_begin_erase, shot_fill, shot_remove_fill, shot_add_drawing, shot_delete_drawing,
  * shot_set_frame_drawing, shot_shoot_drawing, shot_hold_more, shot_hold_less,
  * shot_delete_frame, shot_insert_frame) and shot_delete_level do nothing. */
 gboolean shot_is_locked(const Shot *shot);
@@ -291,6 +291,13 @@ gboolean shot_erase(Shot *shot, Point from, Point to, double radius);
  * lines count, not the other levels'. Can be undone. Returns FALSE, doing
  * nothing, if seed is off the paper or on a line, or if the level is locked. */
 gboolean shot_fill(Shot *shot, Point seed, guint32 rgb, double gap);
+
+/* Takes the colour back out of the shape at the point at: the newest fill of the
+ * current drawing that is painted there, whole, so a shape poured twice gives up
+ * the newer colour first and then the older. Lines are left as they are. Can be
+ * undone, which puts the fill back where it was among the others. Returns FALSE,
+ * doing nothing, if no fill is painted at at, or the level is locked. */
+gboolean shot_remove_fill(Shot *shot, Point at);
 
 gboolean shot_can_undo(const Shot *shot);
 gboolean shot_can_redo(const Shot *shot);

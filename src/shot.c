@@ -20,6 +20,7 @@ typedef enum {
     EDIT_ERASE,
     EDIT_ADD_FILL,
     EDIT_MOVE_LEVEL,
+    EDIT_REMOVE_FILL,
 } EditKind;
 
 /* Edits to the shot as a whole rather than to the selected level. */
@@ -36,6 +37,7 @@ typedef struct {
      * the level added or deleted; for moving one, the index it moved from. */
     guint level;
     guint moved_to; /* for moving a level, the index it moved to */
+    guint fill_index; /* for removing a fill, its place among the drawing's fills */
     guint drawing; /* index of the drawing added or deleted, or given the stroke */
     guint64 id;
     /* The stroke, drawing or level that is out of the shot while it is in this
@@ -135,7 +137,7 @@ static void edit_clear(gpointer data)
         stroke_free(edit->removed);
     else if (edit->kind == EDIT_ERASE)
         g_ptr_array_free(edit->removed, TRUE);
-    else if (edit->kind == EDIT_ADD_FILL)
+    else if (edit->kind == EDIT_ADD_FILL || edit->kind == EDIT_REMOVE_FILL)
         fill_free(edit->removed);
     else if (edit->kind == EDIT_ADD_LEVEL || edit->kind == EDIT_DELETE_LEVEL)
         level_free(edit->removed);
@@ -1078,6 +1080,44 @@ gboolean shot_fill(Shot *shot, Point seed, guint32 rgb, double gap)
     return TRUE;
 }
 
+/* Whether the fill paints the point, by the even-odd rule it is painted with. */
+static gboolean fill_paints_point(const Fill *fill, Point at)
+{
+    gboolean inside = FALSE;
+
+    for (guint l = 0; l < fill->loops->len; l++) {
+        const GArray *loop = g_ptr_array_index(fill->loops, l);
+
+        for (guint i = 0, j = loop->len - 1; i < loop->len; j = i++) {
+            Point a = g_array_index(loop, Point, i);
+            Point b = g_array_index(loop, Point, j);
+
+            if ((a.y > at.y) != (b.y > at.y) &&
+                at.x < (b.x - a.x) * (at.y - a.y) / (b.y - a.y) + a.x)
+                inside = !inside;
+        }
+    }
+    return inside;
+}
+
+gboolean shot_remove_fill(Shot *shot, Point at)
+{
+    if (shot_is_locked(shot))
+        return FALSE;
+    Drawing *drawing = shot_current_drawing(shot);
+
+    for (guint i = drawing->fills->len; i > 0; i--) {
+        if (fill_paints_point(g_ptr_array_index(drawing->fills, i - 1), at)) {
+            Fill *fill = g_ptr_array_steal_index(drawing->fills, i - 1);
+
+            record_edit(shot, (Edit){ .kind = EDIT_REMOVE_FILL, .drawing = shot->current,
+                                      .fill_index = i - 1, .removed = fill });
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 gboolean shot_can_undo(const Shot *shot)
 {
     return shot->undo_stack->len > 0;
@@ -1182,6 +1222,14 @@ static gboolean undo_one(Shot *shot)
         follow_current(shot);
         break;
     }
+    case EDIT_REMOVE_FILL: {
+        Drawing *drawing = g_ptr_array_index(shot->drawings, edit.drawing);
+        g_ptr_array_insert(drawing->fills, (gint)edit.fill_index, edit.removed);
+        edit.removed = NULL;
+        shot->current = edit.drawing;
+        follow_current(shot);
+        break;
+    }
     case EDIT_ADD_DRAWING:
         remove_frames(shot, edit.drawing_frames);
         edit.removed = g_ptr_array_steal_index(shot->drawings, edit.drawing);
@@ -1257,6 +1305,13 @@ static void redo_one(Shot *shot)
         Drawing *drawing = g_ptr_array_index(shot->drawings, edit.drawing);
         g_ptr_array_add(drawing->fills, edit.removed);
         edit.removed = NULL;
+        shot->current = edit.drawing;
+        follow_current(shot);
+        break;
+    }
+    case EDIT_REMOVE_FILL: {
+        Drawing *drawing = g_ptr_array_index(shot->drawings, edit.drawing);
+        edit.removed = g_ptr_array_steal_index(drawing->fills, edit.fill_index);
         shot->current = edit.drawing;
         follow_current(shot);
         break;

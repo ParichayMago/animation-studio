@@ -63,6 +63,8 @@ typedef struct {
     GtkWidget *pencil_button;
     GtkWidget *eraser_button;
     GtkWidget *fill_button;
+    gboolean take_colour_off;        /* a click with Fill takes the colour out of a shape */
+    GtkWidget *take_colour_off_button;
     guint colour;                      /* index into PALETTE of the colour the pencil draws in and fills are poured in */
     GtkWidget *swatches[PALETTE_SIZE]; /* one radio button for each colour */
     gboolean erasing;       /* the eraser is being dragged with the button down */
@@ -469,7 +471,9 @@ static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
     App *app = user_data;
     double px, py;
 
-    if (event->button != GDK_BUTTON_PRIMARY || event->type != GDK_BUTTON_PRESS)
+    gboolean secondary = event->button == GDK_BUTTON_SECONDARY && app->tool == TOOL_FILL;
+
+    if ((event->button != GDK_BUTTON_PRIMARY && !secondary) || event->type != GDK_BUTTON_PRESS)
         return FALSE;
 
     stop_playback(app);
@@ -485,6 +489,18 @@ static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
         return TRUE;
     }
 
+    if (app->tool == TOOL_FILL &&
+        (secondary || app->take_colour_off || (event->state & GDK_SHIFT_MASK))) {
+        if (!shot_remove_fill(app->shot, (Point){ px, py })) {
+            beep(app); /* no colour there */
+            return TRUE;
+        }
+        app->cache_valid = FALSE;
+        update_title(app);
+        refresh_thumbnail(app);
+        gtk_widget_queue_draw(widget);
+        return TRUE;
+    }
     if (app->tool == TOOL_FILL) {
         /* A gap the same size on the screen whatever size the window is. */
         if (!shot_fill(app->shot, (Point){ px, py }, PALETTE[app->colour].rgb,
@@ -1675,6 +1691,8 @@ static void set_tool(App *app, Tool tool)
         return;
     app->tool = tool;
     end_drag(app);
+    if (tool != TOOL_FILL && app->take_colour_off)
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->take_colour_off_button), FALSE);
     GdkWindow *window = gtk_widget_get_window(app->canvas);
 
     if (window != NULL) {
@@ -1710,9 +1728,28 @@ static void on_swatch_toggled(GtkToggleButton *button, gpointer user_data)
         if (gtk_toggle_button_get_active(button) && app->swatches[i] == GTK_WIDGET(button))
             app->colour = i;
     }
-    /* The eraser has no use for a colour, so picking one goes back to drawing. */
-    if (gtk_toggle_button_get_active(button) && app->tool == TOOL_ERASER)
+}
+
+/* Clicking a colour, even the one already picked, is to use it: not to take
+ * colour out, and not to erase. */
+static void on_swatch_clicked(GtkButton *button, gpointer user_data)
+{
+    App *app = user_data;
+    (void)button;
+
+    if (app->take_colour_off)
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->take_colour_off_button), FALSE);
+    if (app->tool == TOOL_ERASER)
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->pencil_button), TRUE);
+}
+
+static void on_take_colour_off_toggled(GtkToggleButton *button, gpointer user_data)
+{
+    App *app = user_data;
+
+    app->take_colour_off = gtk_toggle_button_get_active(button);
+    if (app->take_colour_off)
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->fill_button), TRUE);
 }
 
 static gboolean on_swatch_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data)
@@ -1940,8 +1977,21 @@ static GtkWidget *palette_bar(App *app)
         gtk_box_pack_start(GTK_BOX(bar), button, FALSE, FALSE, 0);
     }
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->swatches[app->colour]), TRUE);
-    for (guint i = 0; i < PALETTE_SIZE; i++)
+    for (guint i = 0; i < PALETTE_SIZE; i++) {
         g_signal_connect(app->swatches[i], "toggled", G_CALLBACK(on_swatch_toggled), app);
+        g_signal_connect(app->swatches[i], "clicked", G_CALLBACK(on_swatch_clicked), app);
+    }
+
+    app->take_colour_off_button = gtk_toggle_button_new_with_label("Take colour off");
+    gtk_widget_set_can_focus(app->take_colour_off_button, FALSE);
+    gtk_widget_set_margin_start(app->take_colour_off_button, 12);
+    gtk_widget_set_tooltip_text(app->take_colour_off_button,
+                                "With this on, clicking a coloured shape takes its colour back "
+                                "out, the newest colour first; lines are left alone\n"
+                                "With Fill, right-click or Shift+click does the same");
+    g_signal_connect(app->take_colour_off_button, "toggled",
+                     G_CALLBACK(on_take_colour_off_toggled), app);
+    gtk_box_pack_start(GTK_BOX(bar), app->take_colour_off_button, FALSE, FALSE, 0);
     return bar;
 }
 
@@ -2075,7 +2125,8 @@ static void create_window(App *app, GtkApplication *gtk_app)
                                 "Pencil draws lines; eraser rubs out parts of the lines on "
                                 "this drawing, and only this drawing\nPress E to switch\n"
                                 "Fill pours the picked colour into the closed shape you click, "
-                                "under the lines\nPress F to switch");
+                                "under the lines; right-click or Shift+click takes colour back "
+                                "out\nPress F to switch");
     gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), tool_box);
 
     app->canvas = gtk_drawing_area_new();

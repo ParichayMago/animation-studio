@@ -3815,6 +3815,105 @@ static void test_the_eraser_keeps_the_colour_of_what_is_left(void)
     shot_free(shot);
 }
 
+static void test_colour_can_be_taken_back_out_of_a_shape(void)
+{
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1648, 1248);
+    PaperRect rect = paper_rect_fit(1648, 1248);
+    Shot *shot = shot_new();
+
+    draw_square(shot, 400, 300, 800, 700);
+    draw_square(shot, 1000, 300, 1400, 700);
+    shot_fill(shot, (Point){ 600, 500 }, 0x6d4c41, 0);
+    shot_fill(shot, (Point){ 1200, 500 }, 0x43a047, 0);
+    guint64 before = shot_edit_state(shot);
+
+    g_assert_true(shot_remove_fill(shot, (Point){ 600, 500 }));
+    g_assert_cmpuint(shot_current_drawing(shot)->fills->len, ==, 1);
+    g_assert_cmpuint(last_fill(shot)->rgb, ==, 0x43a047);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 2); /* the lines stay */
+    g_assert_cmpuint(shot_edit_state(shot), !=, before);
+
+    cairo_t *cr = cairo_create(surface);
+    render_shot(cr, &rect, shot, TRUE, NULL, 1.0);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    g_assert_cmpuint(pixel_at(surface, (int)(rect.x + 600), (int)(rect.y + 500)), ==,
+                     pixel_at(surface, (int)(rect.x + 100), (int)(rect.y + 100)));
+    g_assert_cmpuint(pixel_at(surface, (int)(rect.x + 1200), (int)(rect.y + 500)), ==, 0x43a047);
+    g_assert_cmpint(brightness(pixel_at(surface, (int)(rect.x + 400), (int)(rect.y + 500))), <, 120);
+
+    /* Nothing painted there any more. */
+    g_assert_false(shot_remove_fill(shot, (Point){ 600, 500 }));
+    g_assert_false(shot_remove_fill(shot, (Point){ 100, 100 }));
+    cairo_surface_destroy(surface);
+    shot_free(shot);
+}
+
+static void test_taking_colour_out_is_one_undo_and_it_comes_back_in_place(void)
+{
+    Shot *shot = shot_new();
+
+    draw_square(shot, 400, 300, 800, 700);
+    shot_fill(shot, (Point){ 600, 500 }, 0x6d4c41, 0);
+    shot_fill(shot, (Point){ 600, 500 }, 0x1e88e5, 0);   /* poured over it */
+    shot_fill(shot, (Point){ 100, 100 }, 0xfdd835, 0);
+    GPtrArray *fills = shot_current_drawing(shot)->fills;
+    Fill *brown = g_ptr_array_index(fills, 0);
+
+    /* The newest colour there comes off first, then the one under it. */
+    g_assert_true(shot_remove_fill(shot, (Point){ 600, 500 }));
+    g_assert_cmpuint(fills->len, ==, 2);
+    g_assert_true(g_ptr_array_index(fills, 0) == brown);
+    g_assert_true(shot_remove_fill(shot, (Point){ 600, 500 }));
+    g_assert_cmpuint(fills->len, ==, 1);
+    g_assert_cmpuint(last_fill(shot)->rgb, ==, 0xfdd835);
+
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(fills->len, ==, 2);
+    g_assert_true(g_ptr_array_index(fills, 0) == brown);
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(fills->len, ==, 3);
+    g_assert_cmpuint(((Fill *)g_ptr_array_index(fills, 0))->rgb, ==, 0x6d4c41);
+    g_assert_cmpuint(((Fill *)g_ptr_array_index(fills, 1))->rgb, ==, 0x1e88e5);
+    g_assert_cmpuint(((Fill *)g_ptr_array_index(fills, 2))->rgb, ==, 0xfdd835);
+
+    g_assert_true(shot_redo(shot));
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(fills->len, ==, 1);
+    g_assert_cmpuint(last_fill(shot)->rgb, ==, 0xfdd835);
+    shot_free(shot); /* fills held by the history are freed too */
+}
+
+static void test_taking_colour_out_leaves_holes_other_drawings_and_locked_levels_alone(void)
+{
+    Shot *shot = shot_new();
+
+    draw_square(shot, 300, 200, 900, 800);
+    draw_square(shot, 500, 400, 700, 600);
+    shot_fill(shot, (Point){ 350, 250 }, 0x43a047, 0); /* a ring with the inner square a hole */
+    g_assert_false(shot_remove_fill(shot, (Point){ 600, 500 }));
+    g_assert_cmpuint(shot_current_drawing(shot)->fills->len, ==, 1);
+
+    shot_add_drawing(shot);
+    g_assert_false(shot_remove_fill(shot, (Point){ 350, 250 }));
+    shot_go_to(shot, 0);
+    g_assert_cmpuint(shot_current_drawing(shot)->fills->len, ==, 1);
+
+    shot_set_level_locked(shot, 0, TRUE);
+    g_assert_false(shot_remove_fill(shot, (Point){ 350, 250 }));
+    g_assert_cmpuint(shot_current_drawing(shot)->fills->len, ==, 1);
+    shot_set_level_locked(shot, 0, FALSE);
+    g_assert_true(shot_remove_fill(shot, (Point){ 350, 250 }));
+    g_assert_cmpuint(shot_current_drawing(shot)->fills->len, ==, 0);
+
+    /* Undo goes to the drawing it changed, from another. */
+    shot_go_to(shot, 1);
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(shot->current, ==, 0);
+    g_assert_cmpuint(shot_current_drawing(shot)->fills->len, ==, 1);
+    shot_free(shot);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -3979,6 +4078,10 @@ int main(int argc, char **argv)
     g_test_add_func("/colour/render", test_each_stroke_is_painted_in_its_own_colour);
     g_test_add_func("/colour/light-box", test_the_light_box_tints_strokes_whatever_their_colour);
     g_test_add_func("/colour/eraser", test_the_eraser_keeps_the_colour_of_what_is_left);
+
+    g_test_add_func("/unfill/remove", test_colour_can_be_taken_back_out_of_a_shape);
+    g_test_add_func("/unfill/undo", test_taking_colour_out_is_one_undo_and_it_comes_back_in_place);
+    g_test_add_func("/unfill/limits", test_taking_colour_out_leaves_holes_other_drawings_and_locked_levels_alone);
 
     return g_test_run();
 }

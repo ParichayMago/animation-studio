@@ -949,6 +949,38 @@ static void test_rejects_bad_stroke_colours(void)
     }
 }
 
+static void test_colour_can_be_taken_out_of_a_shape_in_a_shot_opened_from_a_file(void)
+{
+    Shot *shot = make_painted_shot();
+    char *text = shot_to_text(shot);
+    Shot *opened = shot_from_text(text, NULL);
+
+    g_assert_nonnull(opened);
+    g_assert_false(shot_can_undo(opened));
+    g_assert_cmpuint(shot_current_drawing(opened)->fills->len, ==, 2);
+
+    /* The brown of the first shape came from before the file was saved. */
+    g_assert_true(shot_remove_fill(opened, (Point){ 600, 450 }));
+    g_assert_true(shot_remove_fill(opened, (Point){ 450, 350 }));
+    g_assert_cmpuint(shot_current_drawing(opened)->fills->len, ==, 0);
+    g_assert_cmpuint(shot_current_drawing(opened)->strokes->len, ==, 2);
+
+    char *bare = shot_to_text(opened);
+
+    g_assert_null(strstr(bare, "fill"));
+    g_assert_nonnull(strstr(bare, "stroke 2 points"));
+    g_assert_true(shot_undo(opened));
+    g_assert_true(shot_undo(opened));
+    char *again = shot_to_text(opened);
+
+    g_assert_cmpstr(again, ==, text);
+    g_free(again);
+    g_free(bare);
+    g_free(text);
+    shot_free(opened);
+    shot_free(shot);
+}
+
 static void test_save_and_load_file(void)
 {
     GError *error = NULL;
@@ -1042,6 +1074,7 @@ int main(int argc, char **argv)
     g_test_add_func("/shot-file/stroke-colours", test_stroke_colours_round_trip);
     g_test_add_func("/shot-file/stroke-colours-older", test_older_shots_open_with_the_usual_pencil_and_reject_colours_they_never_had);
     g_test_add_func("/shot-file/bad-stroke-colours", test_rejects_bad_stroke_colours);
+    g_test_add_func("/shot-file/unfill-after-open", test_colour_can_be_taken_out_of_a_shape_in_a_shot_opened_from_a_file);
     g_test_add_func("/shot-file/crlf", test_crlf_and_trailing_blank_lines);
     g_test_add_func("/shot-file/bad-files", test_rejects_bad_files);
     g_test_add_func("/shot-file/newer-version", test_rejects_newer_version);
