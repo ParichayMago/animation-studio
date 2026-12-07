@@ -19,7 +19,8 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | Do this                          | To                                      |
 | -------------------------------- | --------------------------------------- |
 | Drag with the left mouse button  | Draw in pencil on the sheet, in the colour picked under it, or rub out lines with the eraser |
-| **Pencil** / **Eraser** / **Fill** in the title bar, or `E` / `F` | Switch between drawing, erasing and filling with colour |
+| **Pencil** / **Eraser** / **Fill** / **Camera** in the title bar, or `E` / `F` / `C` | Switch between drawing, erasing, filling with colour and setting the camera |
+| With **Camera**, drag the frame on the paper, or drag one of its corners | Move the camera's field on the frame the sheet is on, or make it larger or smaller (it keeps the paper's shape, and stays on the paper) |
 | Click a colour under the paper     | Pick the colour the pencil draws in and fills are poured in |
 | Click inside a closed shape with **Fill** | Pour the picked colour into it, under the lines |
 | Right-click, or `Shift`+click, with **Fill**; or click **Take colour off** under the paper and then a shape | Take the colour back out of the shape, leaving its lines |
@@ -250,11 +251,38 @@ brings it back; the title bar says "background washed out" while it is. This is
 only how the paper is shown, like the light box: it changes nothing in the shot,
 isn't saved, and can't be undone. Playback always shows the background as it is.
 
+The camera's field is the part of the paper the camera sees. It starts as the whole
+paper on every frame. Pick **Camera** (or press `C`) and a frame appears on the paper with
+a handle at each corner; the paper outside it is dimmed. The frame shows the field on the
+frame the exposure sheet is on, and moves as you move down the sheet or play the shot.
+
+To move the camera, go to a frame and drag inside the frame to move it, or drag a corner
+to make it smaller or larger, with the opposite corner staying where it is. That sets the
+camera's position on that frame, and marks the frame with a blue diamond in the camera
+column at the right of the exposure sheet. The camera travels in a straight line between
+the frames it has a position on, a blue line down the column showing where, and holds the
+first position on the frames before it and the last on the frames after. So for a slow
+push in, set the camera wide on frame 1 and tight on the ball on frame 26, and the frames
+between follow. A frame with no mark can be given a position by dragging the field there
+too, which bends the move through it.
+
+| Do this                          | To                                      |
+| -------------------------------- | --------------------------------------- |
+| `K`, or **Edit** → **Set Camera Position** | Mark the frame the sheet is on with the camera where it is, without moving it: the way to say "wide on frame 1" when the camera is already there |
+| `Shift`+`K`, or **Edit** → **Remove Camera Position** | Take the mark off the frame, so the camera finds its own way there between the marks either side |
+
+The frame always has the paper's 4:3 shape, stays on the paper, and can't be made
+smaller than a tenth of the paper's width. A whole drag is one step of undo, and undoing
+or redoing a camera change takes the sheet to the frame it was on. The blank row at the
+end of the sheet has no frame to set a position on. The camera's marks are rows of the
+sheet like the levels' columns, and stay where they are when frames are inserted, deleted
+or held longer in a level. They are saved with the shot.
+
 A shot is saved as one `.shot` file wherever you choose. The title shows the
 file's name, with a `*` in front while there are unsaved changes; if you start
 a new shot, open another or quit with unsaved changes, you are asked whether
 to save first. The file is plain text, described at the top of
-`src/shot_file.h`; it also keeps the levels, the fills, the exposure sheet and the background's
+`src/shot_file.h`; it also keeps the levels, the fills, the exposure sheet, the camera's positions and the background's
 path. A background in the same folder as the shot file, or inside it, is saved as a path
 relative to it, so the folder can be moved or shared with the pictures. Shots saved by earlier
 versions open as a single level, with every drawing on twos, or as long as it was held.
@@ -262,6 +290,7 @@ versions open as a single level, with every drawing on twos, or as long as it wa
 ## Layout
 
 - `src/shot.c` – the levels in a shot, the drawings in each and the pencil strokes and fills on each one
+- `src/camera.c` – where the camera's field can be taken hold of, and how dragging it moves or resizes it
 - `src/fill.c` – finding the closed shape around a click and tracing its outline for a fill
 - `src/shot_file.c` – saving a shot to a file and reading it back
 - `src/strip.c` – where each picture sits in the strip down the left

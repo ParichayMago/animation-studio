@@ -5,8 +5,11 @@
 
 /* A shot is saved as one plain-text file:
  *
- *   animation-studio-shot 9
+ *   animation-studio-shot 10
  *   background pictures/field.png
+ *   cameras 2
+ *   camera 1 0.00 0.00 1600.00
+ *   camera 26 400.00 300.00 800.00
  *   levels 2
  *   level 1 drawings 2
  *   drawing 1 strokes 1
@@ -39,6 +42,17 @@
  * and shot_load makes it absolute again; shot_to_text and shot_from_text keep the
  * path just as it is.
  *
+ * A "cameras <number>" line, only there if the camera has been given any positions,
+ * comes after the background line, if there is one, and before "levels". It is
+ * followed by that many lines "camera <frame> <x> <y> <width>", one for each frame
+ * a position is set on, in order of frame, with the frame numbered from 1 as on the
+ * exposure sheet and the position given as the x and y of the top-left corner of
+ * the camera's field and its width, in paper units; its height is the paper's
+ * shape over that width. The camera travels between the positions (see Shot in
+ * shot.h). Numbers that put the field outside the paper or make it too small are
+ * brought back to the nearest field that isn't, but a width of nothing or less is
+ * an error, and so is a frame that isn't after the one before.
+ *
  * A "hidden" line right after a level's header, only there if the level is
  * hidden, says it isn't shown on the paper or played. A "locked" line after
  * that (or right after the header, if it isn't hidden), only there if the level
@@ -58,7 +72,7 @@
  * drawing of that level shot on it. A drawing can be on any number of frames,
  * or none, and one level's column can be shorter than another's.
  *
- * Formats before 9 had no stroke colours, formats before 8 no fills lines, formats before 7 no locked lines, formats before 6 no hidden lines, and
+ * Formats before 10 had no cameras lines, formats before 9 had no stroke colours, formats before 8 no fills lines, formats before 7 no locked lines, formats before 6 no hidden lines, and
  * formats before 5 no background line.
  * Format 3 had a single level, with no "levels" or "level" lines: just
  * "drawings <number>" and what follows it. Format 2 had no frames lines, but a "hold <number>" line after each drawing's header: the

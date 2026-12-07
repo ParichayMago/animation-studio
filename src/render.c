@@ -253,3 +253,50 @@ void pencil_segment_extent(const PaperRect *rect, Point from, Point to,
     *width = (int)ceil(x1 + pad) - *x;
     *height = (int)ceil(y1 + pad) - *y;
 }
+
+void render_camera(cairo_t *cr, const PaperRect *rect, const Camera *camera, gboolean handles)
+{
+    const Camera whole = camera_whole_paper();
+    gboolean is_whole = camera_equal(camera, &whole);
+
+    if (is_whole && !handles)
+        return;
+
+    double x, y, x2, y2;
+
+    paper_to_area(rect, camera->x, camera->y, &x, &y);
+    paper_to_area(rect, camera->x + camera->width, camera->y + camera_height(camera), &x2, &y2);
+
+    if (!is_whole) {
+        cairo_save(cr);
+        cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+        cairo_rectangle(cr, rect->x, rect->y, rect->width, rect->height);
+        cairo_rectangle(cr, x, y, x2 - x, y2 - y);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0.28);
+        cairo_fill(cr);
+        cairo_restore(cr);
+    }
+
+    cairo_rectangle(cr, x, y, x2 - x, y2 - y);
+    cairo_set_line_width(cr, 3);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.9);
+    cairo_stroke_preserve(cr);
+    cairo_set_line_width(cr, 1.5);
+    cairo_set_source_rgb(cr, 0.10, 0.50, 0.90);
+    cairo_stroke(cr);
+
+    if (!handles)
+        return;
+    const double corners[4][2] = { { x, y }, { x2, y }, { x, y2 }, { x2, y2 } };
+
+    for (int i = 0; i < 4; i++) {
+        cairo_rectangle(cr, corners[i][0] - CAMERA_HANDLE_SIZE / 2,
+                        corners[i][1] - CAMERA_HANDLE_SIZE / 2, CAMERA_HANDLE_SIZE,
+                        CAMERA_HANDLE_SIZE);
+        cairo_set_source_rgb(cr, 1, 1, 1);
+        cairo_fill_preserve(cr);
+        cairo_set_line_width(cr, 1.5);
+        cairo_set_source_rgb(cr, 0.10, 0.50, 0.90);
+        cairo_stroke(cr);
+    }
+}

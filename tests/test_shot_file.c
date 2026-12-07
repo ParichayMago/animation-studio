@@ -56,6 +56,16 @@ static void assert_same_shot(const Shot *a, const Shot *b)
     g_free(sheet_a);
     g_free(sheet_b);
     g_assert_cmpuint(shot_count(a), ==, shot_count(b));
+    g_assert_cmpuint(a->camera_keys->len, ==, b->camera_keys->len);
+    for (guint k = 0; k < a->camera_keys->len; k++) {
+        const CameraKey *ka = &g_array_index(a->camera_keys, CameraKey, k);
+        const CameraKey *kb = &g_array_index(b->camera_keys, CameraKey, k);
+
+        g_assert_cmpuint(ka->frame, ==, kb->frame);
+        g_assert_cmpfloat_with_epsilon(ka->camera.x, kb->camera.x, 0.005);
+        g_assert_cmpfloat_with_epsilon(ka->camera.y, kb->camera.y, 0.005);
+        g_assert_cmpfloat_with_epsilon(ka->camera.width, kb->camera.width, 0.005);
+    }
     for (guint d = 0; d < shot_count(a); d++) {
         const Drawing *da = g_ptr_array_index(a->drawings, d);
         const Drawing *db = g_ptr_array_index(b->drawings, d);
@@ -129,7 +139,7 @@ static void test_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 9\n"
+                    "animation-studio-shot 10\n"
                     "levels 1\n"
                     "level 1 drawings 2\n"
                     "drawing 1 strokes 1\n"
@@ -326,7 +336,7 @@ static void test_levels_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 9\n"
+                    "animation-studio-shot 10\n"
                     "levels 2\n"
                     "level 1 drawings 1\n"
                     "drawing 1 strokes 1\n"
@@ -421,7 +431,7 @@ static void test_the_background_is_remembered(void)
 
     shot_set_background(shot, "pictures/field one.png");
     char *text = shot_to_text(shot);
-    g_assert_true(g_str_has_prefix(text, "animation-studio-shot 9\nbackground pictures/field one.png\nlevels 1\n"));
+    g_assert_true(g_str_has_prefix(text, "animation-studio-shot 10\nbackground pictures/field one.png\nlevels 1\n"));
 
     GError *error = NULL;
     Shot *copy = shot_from_text(text, &error);
@@ -726,7 +736,7 @@ static void test_rejects_bad_frames(void)
 static void test_rejects_newer_version(void)
 {
     GError *error = NULL;
-    Shot *shot = shot_from_text("animation-studio-shot 10\ndrawings 1\n", &error);
+    Shot *shot = shot_from_text("animation-studio-shot 11\ndrawings 1\n", &error);
 
     g_assert_null(shot);
     g_assert_error(error, SHOT_FILE_ERROR, SHOT_FILE_ERROR_NEWER_VERSION);
@@ -788,7 +798,7 @@ static void test_fills_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 9\n"
+                    "animation-studio-shot 10\n"
                     "levels 1\n"
                     "level 1 drawings 1\n"
                     "drawing 1 strokes 0\n"
@@ -1042,6 +1052,191 @@ static void test_load_errors(void)
     g_free(dir);
 }
 
+static Shot *make_shot_with_camera(void)
+{
+    Shot *shot = shot_new();
+
+    shot_shoot_drawing(shot, 0, 0, 30);
+    shot_set_camera(shot, 0, camera_whole_paper());
+    shot_set_camera(shot, 25, (Camera){ 600, 400, 400 });
+    return shot;
+}
+
+static void test_the_camera_is_remembered(void)
+{
+    Shot *shot = shot_new();
+
+    /* No lines for a camera that has never been given a position. */
+    char *text = shot_to_text(shot);
+    g_assert_null(strstr(text, "camera"));
+    g_free(text);
+    shot_free(shot);
+
+    shot = make_shot_with_camera();
+    shot_set_background(shot, "field.png");
+    text = shot_to_text(shot);
+    g_assert_true(g_str_has_prefix(text,
+                                   "animation-studio-shot 10\nbackground field.png\ncameras 2\n"
+                                   "camera 1 0.00 0.00 1600.00\ncamera 26 600.00 400.00 400.00\n"
+                                   "levels 1\n"));
+
+    GError *error = NULL;
+    Shot *copy = shot_from_text(text, &error);
+    g_assert_no_error(error);
+    g_assert_cmpuint(copy->camera_keys->len, ==, 2);
+    g_assert_cmpuint(g_array_index(copy->camera_keys, CameraKey, 0).frame, ==, 0);
+    g_assert_cmpuint(g_array_index(copy->camera_keys, CameraKey, 1).frame, ==, 25);
+    g_assert_cmpfloat(g_array_index(copy->camera_keys, CameraKey, 1).camera.x, ==, 600);
+    g_assert_cmpfloat(g_array_index(copy->camera_keys, CameraKey, 1).camera.y, ==, 400);
+    g_assert_cmpfloat(g_array_index(copy->camera_keys, CameraKey, 1).camera.width, ==, 400);
+    g_assert_false(shot_can_undo(copy));
+    Camera mid = shot_camera_at(copy, 10);
+    Camera expected = shot_camera_at(shot, 10);
+    g_assert_cmpfloat(mid.width, ==, expected.width);
+    char *again = shot_to_text(copy);
+    g_assert_cmpstr(text, ==, again);
+    g_free(again);
+    g_free(text);
+    shot_free(copy);
+
+    /* Take the positions away again and the lines go. */
+    g_assert_true(shot_remove_camera_key(shot, 0));
+    g_assert_true(shot_remove_camera_key(shot, 25));
+    text = shot_to_text(shot);
+    g_assert_null(strstr(text, "camera"));
+    g_free(text);
+    shot_free(shot);
+}
+
+static void test_a_camera_survives_the_rounding_of_a_save(void)
+{
+    Shot *shot = shot_new();
+
+    /* Pressed against the paper's far corner, with a width that doesn't round exactly. */
+    g_assert_true(shot_set_camera(shot, 1, (Camera){ PAPER_WIDTH, PAPER_HEIGHT, 1234.5678 }));
+    char *text = shot_to_text(shot);
+    GError *error = NULL;
+    Shot *copy = shot_from_text(text, &error);
+
+    g_assert_no_error(error);
+    g_assert_nonnull(copy);
+    assert_same_shot(shot, copy);
+    Camera clamped = camera_clamp(shot_camera_key_at(copy, 1)->camera);
+    g_assert_true(camera_equal(&clamped, &shot_camera_key_at(copy, 1)->camera));
+    g_free(text);
+    shot_free(copy);
+    shot_free(shot);
+}
+
+static void test_the_camera_lines_are_read_in_their_place_and_checked(void)
+{
+    const char *tail = "levels 1\nlevel 1 drawings 1\ndrawing 1 strokes 0\nframes 1\n1\n";
+    char *text = g_strconcat("animation-studio-shot 10\ncameras 2\ncamera 2 10.00 20.50 640.00\n"
+                             "camera 40 0.00 0.00 1600.00\n", tail, NULL);
+    GError *error = NULL;
+    Shot *shot = shot_from_text(text, &error);
+
+    g_assert_no_error(error);
+    g_assert_cmpuint(shot->camera_keys->len, ==, 2);
+    g_assert_cmpuint(shot_camera_key_at(shot, 1)->frame, ==, 1);
+    g_assert_cmpfloat(shot_camera_key_at(shot, 1)->camera.x, ==, 10);
+    g_assert_cmpfloat(shot_camera_key_at(shot, 1)->camera.y, ==, 20.5);
+    g_assert_cmpfloat(shot_camera_key_at(shot, 1)->camera.width, ==, 640);
+    g_assert_nonnull(shot_camera_key_at(shot, 39)); /* past the sheet, but kept */
+    shot_free(shot);
+    g_free(text);
+
+    /* Outside the paper, or too small, is brought back rather than refused. */
+    text = g_strconcat("animation-studio-shot 10\ncameras 1\ncamera 1 -50.00 1190.00 5000.00\n",
+                       tail, NULL);
+    shot = shot_from_text(text, &error);
+    g_assert_no_error(error);
+    g_assert_true(camera_equal(&shot_camera_key_at(shot, 0)->camera, &(Camera){ 0, 0, PAPER_WIDTH }));
+    shot_free(shot);
+    g_free(text);
+    text = g_strconcat("animation-studio-shot 10\ncameras 1\ncamera 1 100.00 100.00 3.00\n", tail,
+                       NULL);
+    shot = shot_from_text(text, &error);
+    g_assert_no_error(error);
+    g_assert_cmpfloat(shot_camera_key_at(shot, 0)->camera.width, ==, CAMERA_MIN_WIDTH);
+    shot_free(shot);
+    g_free(text);
+
+    const char *bad[] = {
+        "cameras\n", "cameras 0\n", "cameras x\n", "cameras 1 2\n", "cameras -1\n",
+        "cameras 1\n", /* and no camera line */
+        "cameras 2\ncamera 1 0.00 0.00 800.00\n", /* only one of two */
+        "cameras 1\ncamera\n", "cameras 1\ncamera 1\n", "cameras 1\ncamera 1 2 3\n",
+        "cameras 1\ncamera 0 0.00 0.00 800.00\n", "cameras 1\ncamera -1 0.00 0.00 800.00\n",
+        "cameras 1\ncamera 1.5 0.00 0.00 800.00\n", "cameras 1\ncamera a 0.00 0.00 800.00\n",
+        "cameras 1\ncamera 1 0.00 0.00\n", "cameras 1\ncamera 1 0.00 0.00 800.00 5\n",
+        "cameras 1\ncamera 1 a b c\n", "cameras 1\ncamera 1 0.00 0.00 0.00\n",
+        "cameras 1\ncamera 1 0.00 0.00 -5.00\n", "cameras 1\ncamera 1 0.00  0.00 800.00\n",
+        "cameras 1\ncamera 1 nan 0.00 800.00\n", "cameras 1\ncamera 1 0.00 0.00 inf\n",
+        "cameras 1\ncamera 99999999999 0.00 0.00 800.00\n",
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(bad); i++) {
+        text = g_strconcat("animation-studio-shot 10\n", bad[i], tail, NULL);
+        expect_invalid(text, "");
+        g_free(text);
+    }
+    /* In order of frame, each after the one before. */
+    text = g_strconcat("animation-studio-shot 10\ncameras 2\ncamera 5 0.00 0.00 800.00\n"
+                       "camera 5 0.00 0.00 800.00\n", tail, NULL);
+    expect_invalid(text, "after the one before");
+    g_free(text);
+    text = g_strconcat("animation-studio-shot 10\ncameras 2\ncamera 5 0.00 0.00 800.00\n"
+                       "camera 3 0.00 0.00 800.00\n", tail, NULL);
+    expect_invalid(text, "after the one before");
+    g_free(text);
+
+    /* Older formats had no cameras lines, and they can't come after the levels. */
+    text = g_strconcat("animation-studio-shot 9\ncameras 1\ncamera 1 10.00 20.00 640.00\n", tail,
+                       NULL);
+    expect_invalid(text, "levels");
+    g_free(text);
+    text = g_strconcat("animation-studio-shot 10\n", tail, "cameras 1\ncamera 1 10.00 20.00 640.00\n",
+                       NULL);
+    expect_invalid(text, "end of the file");
+    g_free(text);
+
+    text = g_strconcat("animation-studio-shot 9\n", tail, NULL);
+    shot = shot_from_text(text, &error);
+    g_assert_no_error(error);
+    g_assert_cmpuint(shot->camera_keys->len, ==, 0);
+    shot_free(shot);
+    g_free(text);
+}
+
+static void test_the_camera_is_saved_and_loaded_with_the_file(void)
+{
+    char *dir = g_dir_make_tmp("studio-camera-XXXXXX", NULL);
+    char *path = g_build_filename(dir, "camera.shot", NULL);
+    Shot *shot = make_shot_with_camera();
+    GError *error = NULL;
+
+    g_assert_true(shot_save(shot, path, &error));
+    g_assert_no_error(error);
+    Shot *loaded = shot_load(path, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(loaded);
+    assert_same_shot(shot, loaded);
+    g_assert_cmpuint(loaded->camera_keys->len, ==, 2);
+    for (guint f = 0; f < 30; f += 4) {
+        Camera a = shot_camera_at(shot, f);
+        Camera b = shot_camera_at(loaded, f);
+
+        g_assert_cmpfloat_with_epsilon(a.width, b.width, 1e-6);
+        g_assert_cmpfloat_with_epsilon(a.x, b.x, 1e-6);
+    }
+    shot_free(loaded);
+    shot_free(shot);
+    g_remove(path);
+    g_rmdir(dir);
+    g_free(path);
+    g_free(dir);
+}
+
 int main(int argc, char **argv)
 {
     setlocale(LC_ALL, "");
@@ -1075,6 +1270,10 @@ int main(int argc, char **argv)
     g_test_add_func("/shot-file/stroke-colours-older", test_older_shots_open_with_the_usual_pencil_and_reject_colours_they_never_had);
     g_test_add_func("/shot-file/bad-stroke-colours", test_rejects_bad_stroke_colours);
     g_test_add_func("/shot-file/unfill-after-open", test_colour_can_be_taken_out_of_a_shape_in_a_shot_opened_from_a_file);
+    g_test_add_func("/shot-file/camera", test_the_camera_is_remembered);
+    g_test_add_func("/shot-file/camera-rounding", test_a_camera_survives_the_rounding_of_a_save);
+    g_test_add_func("/shot-file/camera-line", test_the_camera_lines_are_read_in_their_place_and_checked);
+    g_test_add_func("/shot-file/camera-save-load", test_the_camera_is_saved_and_loaded_with_the_file);
     g_test_add_func("/shot-file/crlf", test_crlf_and_trailing_blank_lines);
     g_test_add_func("/shot-file/bad-files", test_rejects_bad_files);
     g_test_add_func("/shot-file/newer-version", test_rejects_newer_version);

@@ -15,7 +15,10 @@
  * or more; the others are as narrow as their drawing numbers. The sheet keeps the
  * same width whichever level is selected, so the paper beside it doesn't change
  * size: the selected column takes the room the narrow ones would otherwise leave
- * at the right, and the columns after it shift along. Above the rows, outside the
+ * at the right, and the columns after it shift along. After the last level's
+ * column, at the right edge of the sheet, is the camera's column: a mark on each
+ * frame the camera has been given a position on, and a line between marks, where
+ * the camera is travelling. Above the rows, outside the
  * scrolling part of the window, a header names the columns. */
 
 #define XSHEET_ROW_HEIGHT 24
@@ -30,6 +33,7 @@
 #define XSHEET_BUTTON_WIDTH 18
 #define XSHEET_BUTTON_GAP 2
 #define XSHEET_PADDING 2
+#define XSHEET_CAMERA_WIDTH 48
 
 /* A level's column that isn't selected: its drawing numbers, and the line that
  * holds a drawing down its run. */
@@ -60,7 +64,8 @@ typedef enum {
 typedef struct {
     XSheetPart part;
     int frame;   /* the row, which is the shot's frame count for the blank row; -1 for NONE */
-    int level;   /* the column; the selected level for a click on the frame numbers; -1 for NONE */
+    int level;   /* the column; the selected level for a click on the frame numbers or the camera's column; -1 for NONE */
+    gboolean camera; /* in the camera's column */
     int drawing; /* the drawing of that level shot on that frame, or -1 if the column has none
                     there (the blank row, and past the column's end) and for NONE */
 } XSheetHit;
@@ -93,6 +98,10 @@ int xsheet_width(guint levels);
  * right edge of the sheet. */
 double xsheet_column_x(guint selected, guint level);
 double xsheet_column_width(guint selected, guint level);
+
+/* The left edge of the camera's column, which is as wide as XSHEET_CAMERA_WIDTH
+ * and ends at the right edge of the sheet, whichever level is selected. */
+double xsheet_camera_column_x(guint levels);
 
 /* The level whose column contains x, or -1 if x is on the frame numbers or past
  * the last column. */

@@ -1,5 +1,6 @@
 #include <gtk/gtk.h>
 
+#include "camera.h"
 #include "render.h"
 #include "shot.h"
 #include "shot_file.h"
@@ -10,6 +11,7 @@ typedef enum {
     TOOL_PENCIL,
     TOOL_ERASER,
     TOOL_FILL,
+    TOOL_CAMERA,
 } Tool;
 
 /* The colours the pencil draws in and fills are poured in, 0xRRGGBB. */
@@ -34,6 +36,10 @@ static const struct {
 /* A line that stops this many screen pixels short of another, or fewer, counts as
  * meeting it when filling. */
 #define FILL_GAP_PIXELS 10.0
+
+/* How near a corner of the camera's field the pointer must be, in screen pixels,
+ * to pull it. */
+#define CAMERA_GRAB_PIXELS 12.0
 
 typedef struct {
     Shot *shot;
@@ -63,10 +69,17 @@ typedef struct {
     GtkWidget *pencil_button;
     GtkWidget *eraser_button;
     GtkWidget *fill_button;
+    GtkWidget *camera_button;
     gboolean take_colour_off;        /* a click with Fill takes the colour out of a shape */
     GtkWidget *take_colour_off_button;
     guint colour;                      /* index into PALETTE of the colour the pencil draws in and fills are poured in */
     GtkWidget *swatches[PALETTE_SIZE]; /* one radio button for each colour */
+    CameraHit camera_drag;  /* the camera's field is being dragged: by a corner, or by its body, or CAMERA_HIT_NONE */
+    guint camera_frame;     /* the frame of the sheet the drag is setting the camera's position on */
+    Camera camera_start;    /* the field as it was when the drag began */
+    Point camera_press;     /* where the pointer was when it was taken hold of, in paper units */
+    Point camera_grab;      /* the corner taken hold of, in paper units (for a drag by a corner) */
+    const char *camera_cursor; /* name of the cursor shown over the field, or NULL for the usual */
     gboolean erasing;       /* the eraser is being dragged with the button down */
     Point erase_last;       /* where it was last, in paper units */
     gboolean pointer_over;  /* the pointer is over the canvas, at pointer_x, pointer_y */
@@ -128,6 +141,7 @@ static void end_drag(App *app)
 {
     app->stroke = NULL;
     app->erasing = FALSE;
+    app->camera_drag = CAMERA_HIT_NONE;
 }
 
 static void update_frame_actions(App *app)
@@ -139,6 +153,9 @@ static void update_frame_actions(App *app)
     set_action_enabled(app, "insert-frame", on_frame);
     gboolean on_row = app->shot->frame < shot_frame_count(app->shot);
 
+    set_action_enabled(app, "set-camera-position", on_row);
+    set_action_enabled(app, "remove-camera-position",
+                       shot_camera_key_at(app->shot, app->shot->frame) != NULL);
     set_action_enabled(app, "mark-first", on_row);
     set_action_enabled(app, "mark-last", on_row);
     set_action_enabled(app, "clear-marks",
@@ -310,7 +327,8 @@ static void show_playback_frame(App *app, guint frame)
     guint before = app->shot->current;
 
     shot_select_frame(app->shot, frame);
-    if (app->shot->current != before || shot_level_count(app->shot) > 1) {
+    if (app->shot->current != before || shot_level_count(app->shot) > 1 ||
+        app->shot->camera_keys->len > 0) {
         app->cache_valid = FALSE;
         update_title(app);
         update_strip(app);
@@ -416,6 +434,12 @@ static gboolean on_canvas_draw(GtkWidget *widget, cairo_t *cr, gpointer user_dat
         cairo_set_source_rgba(cr, 0, 0, 0, 0.9);
         cairo_stroke(cr);
     }
+    {
+        PaperRect rect = canvas_paper_rect(app);
+        Camera camera = shot_camera_at(app->shot, app->shot->frame);
+
+        render_camera(cr, &rect, &camera, app->tool == TOOL_CAMERA && !app->playing);
+    }
     return TRUE;
 }
 
@@ -479,6 +503,26 @@ static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
     stop_playback(app);
     PaperRect rect = canvas_paper_rect(app);
     area_to_paper(&rect, event->x, event->y, &px, &py);
+    if (app->tool == TOOL_CAMERA) {
+        Camera camera = shot_camera_at(app->shot, app->shot->frame);
+        CameraHit hit = camera_hit_test(&camera, &rect, event->x, event->y, CAMERA_GRAB_PIXELS);
+
+        if (hit == CAMERA_HIT_NONE)
+            return TRUE;
+        if (app->shot->frame >= shot_frame_count(app->shot)) {
+            /* The blank row after the last frame has nothing to set a position on. */
+            beep(app);
+            return TRUE;
+        }
+        app->camera_drag = hit;
+        app->camera_frame = app->shot->frame;
+        app->camera_start = camera;
+        app->camera_press = (Point){ px, py };
+        if (hit != CAMERA_HIT_BODY)
+            app->camera_grab = camera_corner(&app->camera_start, hit);
+        shot_begin_camera(app->shot);
+        return TRUE;
+    }
     if (px < 0 || py < 0 || px > PAPER_WIDTH || py > PAPER_HEIGHT)
         return FALSE;
     if (((const Level *)g_ptr_array_index(app->shot->levels, app->shot->level))->hidden ||
@@ -544,6 +588,35 @@ static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
     return TRUE;
 }
 
+static void set_canvas_cursor(App *app, const char *name)
+{
+    GdkWindow *window = gtk_widget_get_window(app->canvas);
+
+    if (window == NULL)
+        return;
+    GdkCursor *cursor = name == NULL ? NULL
+                                     : gdk_cursor_new_from_name(gtk_widget_get_display(app->canvas),
+                                                                name);
+
+    gdk_window_set_cursor(window, cursor);
+    if (cursor != NULL)
+        g_object_unref(cursor);
+}
+
+/* The cursor over the camera's field says what dragging there would do. */
+static void show_camera_cursor(App *app, CameraHit hit)
+{
+    const char *name = hit == CAMERA_HIT_BODY                            ? "move"
+                       : hit == CAMERA_HIT_NW || hit == CAMERA_HIT_SE    ? "nwse-resize"
+                       : hit == CAMERA_HIT_NE || hit == CAMERA_HIT_SW    ? "nesw-resize"
+                                                                         : NULL;
+
+    if (name == app->camera_cursor)
+        return;
+    app->camera_cursor = name;
+    set_canvas_cursor(app, name);
+}
+
 static gboolean on_canvas_motion(GtkWidget *widget, GdkEventMotion *event,
                                  gpointer user_data)
 {
@@ -557,6 +630,39 @@ static gboolean on_canvas_motion(GtkWidget *widget, GdkEventMotion *event,
         app->pointer_x = event->x;
         app->pointer_y = event->y;
         queue_eraser_ring(app);
+    }
+    if (app->tool == TOOL_CAMERA) {
+        PaperRect rect = canvas_paper_rect(app);
+
+        if (app->camera_drag != CAMERA_HIT_NONE && (event->state & GDK_BUTTON1_MASK)) {
+            double px, py;
+            Camera camera;
+
+            area_to_paper(&rect, event->x, event->y, &px, &py);
+            if (app->camera_drag == CAMERA_HIT_BODY)
+                camera = camera_moved(app->camera_start, px - app->camera_press.x,
+                                      py - app->camera_press.y);
+            else
+                camera = camera_resized(app->camera_start, app->camera_drag,
+                                        app->camera_grab.x + (px - app->camera_press.x),
+                                        app->camera_grab.y + (py - app->camera_press.y));
+            Camera there = shot_camera_at(app->shot, app->camera_frame);
+
+            if (!camera_equal(&camera, &there) &&
+                shot_drag_camera(app->shot, app->camera_frame, camera)) {
+                update_title(app);
+                gtk_widget_queue_draw(widget);
+                gtk_widget_queue_draw(app->xsheet);
+            }
+            return TRUE;
+        }
+        if (app->camera_drag == CAMERA_HIT_NONE && !app->playing) {
+            Camera camera = shot_camera_at(app->shot, app->shot->frame);
+
+            show_camera_cursor(app, camera_hit_test(&camera, &rect, event->x, event->y,
+                                                    CAMERA_GRAB_PIXELS));
+        }
+        return FALSE;
     }
     if (app->erasing && (event->state & GDK_BUTTON1_MASK)) {
         PaperRect rect = canvas_paper_rect(app);
@@ -817,6 +923,60 @@ static void draw_xsheet_cell(GtkWidget *widget, cairo_t *cr, const Shot *shot, g
     }
 }
 
+/* The camera's cell on a row: a diamond on a frame the camera has a position
+ * set on, and a line between one such frame and the next, where it travels. */
+static void draw_xsheet_camera_cell(cairo_t *cr, const Shot *shot, const XSheetRow *r)
+{
+    XSheetRect row = xsheet_row_rect(shot_level_count(shot), r->frame);
+    double x = xsheet_camera_column_x(shot_level_count(shot));
+    double middle = x + XSHEET_CAMERA_WIDTH / 2.0;
+    double centre = row.y + row.height / 2;
+    const GArray *keys = shot->camera_keys;
+    gboolean key = shot_camera_key_at(shot, r->frame) != NULL;
+
+    set_cell_color(cr, r->playhead, !r->blank, FALSE);
+    cairo_rectangle(cr, x, row.y, XSHEET_CAMERA_WIDTH, row.height);
+    cairo_fill(cr);
+    cairo_set_line_width(cr, 1);
+    cairo_set_source_rgb(cr, 0.80, 0.80, 0.82);
+    cairo_move_to(cr, x, row.y + row.height - 0.5);
+    cairo_line_to(cr, x + XSHEET_CAMERA_WIDTH, row.y + row.height - 0.5);
+    cairo_stroke(cr);
+
+    if (keys->len > 0) {
+        guint first = g_array_index(keys, CameraKey, 0).frame;
+        guint last = g_array_index(keys, CameraKey, keys->len - 1).frame;
+        /* The camera travels over the top half of the row if it is on the way in from a
+         * position on an earlier row, and the bottom half if on the way out to a later one. */
+        gboolean before = first < r->frame && last >= r->frame;
+        gboolean after = first <= r->frame && last > r->frame;
+
+        cairo_set_source_rgb(cr, 0.10, 0.50, 0.90);
+        cairo_set_line_width(cr, 1.5);
+        if (before) {
+            cairo_move_to(cr, middle, row.y);
+            cairo_line_to(cr, middle, centre);
+        }
+        if (after) {
+            cairo_move_to(cr, middle, centre);
+            cairo_line_to(cr, middle, row.y + row.height);
+        }
+        cairo_stroke(cr);
+    }
+    if (key) {
+        cairo_move_to(cr, middle, centre - 6);
+        cairo_line_to(cr, middle + 6, centre);
+        cairo_line_to(cr, middle, centre + 6);
+        cairo_line_to(cr, middle - 6, centre);
+        cairo_close_path(cr);
+        cairo_set_source_rgb(cr, 0.10, 0.50, 0.90);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgb(cr, 1, 1, 1);
+        cairo_set_line_width(cr, 1);
+        cairo_stroke(cr);
+    }
+}
+
 static void draw_xsheet_row(GtkWidget *widget, cairo_t *cr, const Shot *shot,
                             const XSheetRow *r)
 {
@@ -837,6 +997,7 @@ static void draw_xsheet_row(GtkWidget *widget, cairo_t *cr, const Shot *shot,
 
     for (guint level = 0; level < levels; level++)
         draw_xsheet_cell(widget, cr, shot, level, r);
+    draw_xsheet_camera_cell(cr, shot, r);
 
     /* Rules between frames, heavier at each second. */
     cairo_set_line_width(cr, 1);
@@ -857,6 +1018,8 @@ static void draw_xsheet_row(GtkWidget *widget, cairo_t *cr, const Shot *shot,
         cairo_move_to(cr, x - 0.5, row.y);
         cairo_line_to(cr, x - 0.5, row.y + row.height);
     }
+    cairo_move_to(cr, xsheet_camera_column_x(levels) - 0.5, row.y);
+    cairo_line_to(cr, xsheet_camera_column_x(levels) - 0.5, row.y + row.height);
     cairo_stroke(cr);
 
     if (r->marked && !r->blank) {
@@ -1029,6 +1192,14 @@ static gboolean on_xsheet_header_draw(GtkWidget *widget, cairo_t *cr, gpointer u
         draw_eye(cr, xsheet_header_eye_rect(app->shot->level, level), l->hidden);
         draw_lock(cr, xsheet_header_lock_rect(app->shot->level, level), l->locked);
     }
+    double camera_x = xsheet_camera_column_x(levels);
+
+    cairo_set_source_rgb(cr, 0.55, 0.75, 0.95);
+    cairo_rectangle(cr, camera_x, 0, XSHEET_CAMERA_WIDTH - 1, XSHEET_HEADER_HEIGHT - 1);
+    cairo_fill(cr);
+    cairo_set_source_rgb(cr, 0.12, 0.12, 0.14);
+    draw_text_in(widget, cr, "<small>Camera</small>", camera_x, 0, XSHEET_CAMERA_WIDTH - 1,
+                 XSHEET_HEADER_LABEL_HEIGHT, FALSE);
     return TRUE;
 }
 
@@ -1325,6 +1496,37 @@ static void on_delete_frame(GSimpleAction *action, GVariant *parameter, gpointer
         show_current_drawing(app);
 }
 
+static void on_set_camera_position(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    stop_playback(app);
+    Camera camera = shot_camera_at(app->shot, app->shot->frame);
+
+    if (shot_set_camera(app->shot, app->shot->frame, camera)) {
+        update_title(app);
+        gtk_widget_queue_draw(app->canvas);
+        gtk_widget_queue_draw(app->xsheet);
+    }
+}
+
+static void on_remove_camera_position(GSimpleAction *action, GVariant *parameter,
+                                      gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    stop_playback(app);
+    if (shot_remove_camera_key(app->shot, app->shot->frame)) {
+        update_title(app);
+        gtk_widget_queue_draw(app->canvas);
+        gtk_widget_queue_draw(app->xsheet);
+    }
+}
+
 static void on_mark_first(GSimpleAction *action, GVariant *parameter, gpointer user_data)
 {
     App *app = user_data;
@@ -1587,6 +1789,11 @@ static GtkWidget *edit_menu_button(void)
     g_menu_append(frame, "Delete _Frame", "win.delete-frame");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(frame));
     g_object_unref(frame);
+    GMenu *camera = g_menu_new();
+    g_menu_append(camera, "Set Camera _Position", "win.set-camera-position");
+    g_menu_append(camera, "Remove Camera Positio_n", "win.remove-camera-position");
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(camera));
+    g_object_unref(camera);
     GMenu *marks = g_menu_new();
     g_menu_append(marks, "Mark _First Frame", "win.mark-first");
     g_menu_append(marks, "Mark _Last Frame", "win.mark-last");
@@ -1693,19 +1900,8 @@ static void set_tool(App *app, Tool tool)
     end_drag(app);
     if (tool != TOOL_FILL && app->take_colour_off)
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->take_colour_off_button), FALSE);
-    GdkWindow *window = gtk_widget_get_window(app->canvas);
-
-    if (window != NULL) {
-        GdkCursor *cursor = tool == TOOL_PENCIL
-                                ? NULL
-                                : gdk_cursor_new_from_name(gtk_widget_get_display(app->canvas),
-                                                           tool == TOOL_ERASER ? "crosshair"
-                                                                               : "cell");
-
-        gdk_window_set_cursor(window, cursor);
-        if (cursor != NULL)
-            g_object_unref(cursor);
-    }
+    app->camera_cursor = NULL;
+    set_canvas_cursor(app, tool == TOOL_ERASER ? "crosshair" : tool == TOOL_FILL ? "cell" : NULL);
     gtk_widget_queue_draw(app->canvas);
 }
 
@@ -1716,7 +1912,8 @@ static void on_tool_toggled(GtkToggleButton *button, gpointer user_data)
     if (gtk_toggle_button_get_active(button))
         set_tool(app, button == GTK_TOGGLE_BUTTON(app->eraser_button) ? TOOL_ERASER
                       : button == GTK_TOGGLE_BUTTON(app->fill_button) ? TOOL_FILL
-                                                                      : TOOL_PENCIL);
+                      : button == GTK_TOGGLE_BUTTON(app->camera_button) ? TOOL_CAMERA
+                                                                        : TOOL_PENCIL);
 }
 
 static void on_swatch_toggled(GtkToggleButton *button, gpointer user_data)
@@ -1907,6 +2104,13 @@ static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event,
                                                            : app->fill_button),
                                      TRUE);
         return TRUE;
+    case GDK_KEY_c:
+    case GDK_KEY_C:
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->tool == TOOL_CAMERA
+                                                           ? app->pencil_button
+                                                           : app->camera_button),
+                                     TRUE);
+        return TRUE;
     case GDK_KEY_b:
     case GDK_KEY_B:
         app->wash_background = !app->wash_background;
@@ -2017,6 +2221,8 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { .name = "move-level-down", .activate = on_move_level_down },
         { .name = "delete-frame", .activate = on_delete_frame },
         { .name = "insert-frame", .activate = on_insert_frame },
+        { .name = "set-camera-position", .activate = on_set_camera_position },
+        { .name = "remove-camera-position", .activate = on_remove_camera_position },
         { .name = "mark-first", .activate = on_mark_first },
         { .name = "mark-last", .activate = on_mark_last },
         { .name = "clear-marks", .activate = on_clear_marks },
@@ -2037,6 +2243,8 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { "win.move-level-down", { "<Control>Page_Down", NULL } },
         { "win.delete-frame", { "Delete", "KP_Delete", NULL } },
         { "win.insert-frame", { "Insert", "KP_Insert", NULL } },
+        { "win.set-camera-position", { "k", NULL } },
+        { "win.remove-camera-position", { "<Shift>k", NULL } },
         { "win.mark-first", { "bracketleft", NULL } },
         { "win.mark-last", { "bracketright", NULL } },
         { "win.clear-marks", { "backslash", NULL } },
@@ -2106,9 +2314,12 @@ static void create_window(App *app, GtkApplication *gtk_app)
         GTK_RADIO_BUTTON(app->pencil_button), "Eraser");
     app->fill_button = gtk_radio_button_new_with_label_from_widget(
         GTK_RADIO_BUTTON(app->pencil_button), "Fill");
+    app->camera_button = gtk_radio_button_new_with_label_from_widget(
+        GTK_RADIO_BUTTON(app->pencil_button), "Camera");
     GtkWidget *tool_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_style_context_add_class(gtk_widget_get_style_context(tool_box), "linked");
-    GtkWidget *tool_buttons[] = { app->pencil_button, app->eraser_button, app->fill_button };
+    GtkWidget *tool_buttons[] = { app->pencil_button, app->eraser_button, app->fill_button,
+                                  app->camera_button };
     for (gsize i = 0; i < G_N_ELEMENTS(tool_buttons); i++) {
         gtk_toggle_button_set_mode(GTK_TOGGLE_BUTTON(tool_buttons[i]), FALSE);
         gtk_widget_set_can_focus(tool_buttons[i], FALSE);
@@ -2117,7 +2328,8 @@ static void create_window(App *app, GtkApplication *gtk_app)
     gtk_toggle_button_set_active(
         GTK_TOGGLE_BUTTON(app->tool == TOOL_ERASER ? app->eraser_button
                           : app->tool == TOOL_FILL ? app->fill_button
-                                                   : app->pencil_button),
+                          : app->tool == TOOL_CAMERA ? app->camera_button
+                                                     : app->pencil_button),
         TRUE);
     for (gsize i = 0; i < G_N_ELEMENTS(tool_buttons); i++)
         g_signal_connect(tool_buttons[i], "toggled", G_CALLBACK(on_tool_toggled), app);
@@ -2126,7 +2338,14 @@ static void create_window(App *app, GtkApplication *gtk_app)
                                 "this drawing, and only this drawing\nPress E to switch\n"
                                 "Fill pours the picked colour into the closed shape you click, "
                                 "under the lines; right-click or Shift+click takes colour back "
-                                "out\nPress F to switch");
+                                "out\nPress F to switch\n"
+                                "Camera shows the part of the paper the camera sees on the frame the "
+                                "sheet is on: drag the frame to move it, or drag a corner to make "
+                                "it larger or smaller. That sets the camera's position on this "
+                                "frame, marked in the camera column of the sheet, and the camera "
+                                "travels between the frames it is set on (K sets a position "
+                                "without moving it, Shift+K takes it away)\n"
+                                "Press C to switch");
     gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), tool_box);
 
     app->canvas = gtk_drawing_area_new();

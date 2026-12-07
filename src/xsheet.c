@@ -52,7 +52,13 @@ guint xsheet_frame_in_range(gint64 elapsed_us, guint first, guint last)
 
 int xsheet_width(guint levels)
 {
-    return XSHEET_FRAME_WIDTH + (int)levels * XSHEET_COLUMN_WIDTH + XSHEET_SELECTED_EXTRA;
+    return XSHEET_FRAME_WIDTH + (int)levels * XSHEET_COLUMN_WIDTH + XSHEET_SELECTED_EXTRA +
+           XSHEET_CAMERA_WIDTH;
+}
+
+double xsheet_camera_column_x(guint levels)
+{
+    return xsheet_width(levels) - XSHEET_CAMERA_WIDTH;
 }
 
 double xsheet_column_x(guint selected, guint level)
@@ -144,7 +150,7 @@ XSheetHeaderHit xsheet_header_hit(guint levels, guint selected, double x, double
 
 XSheetHit xsheet_hit(const Shot *shot, double x, double y)
 {
-    XSheetHit hit = { XSHEET_PART_NONE, -1, -1, -1 };
+    XSheetHit hit = { XSHEET_PART_NONE, -1, -1, -1, FALSE };
     int frame = xsheet_frame_at(xsheet_frame_count(shot), y);
 
     if (frame < 0)
@@ -152,6 +158,7 @@ XSheetHit xsheet_hit(const Shot *shot, double x, double y)
     int level = xsheet_level_at(shot_level_count(shot), shot->level, x);
 
     hit.frame = frame;
+    hit.camera = x >= xsheet_camera_column_x(shot_level_count(shot));
     hit.level = level >= 0 ? level : (int)shot->level;
     hit.drawing = xsheet_level_drawing_at_frame(shot, (guint)hit.level, (guint)frame);
     hit.part = XSHEET_PART_ROW;

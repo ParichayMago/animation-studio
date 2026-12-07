@@ -5,7 +5,7 @@
 #include <string.h>
 
 #define MAGIC "animation-studio-shot"
-#define VERSION 9
+#define VERSION 10
 
 /* Shots of format 2 gave every drawing a single run of frames, up to this long. */
 #define V2_MAX_HOLD 99
@@ -38,6 +38,19 @@ static char *shot_text(const Shot *shot, const char *dir)
     g_string_append_printf(out, MAGIC " %d\n", VERSION);
     if (shot->background != NULL)
         g_string_append_printf(out, "background %s\n", background_in_file(shot, dir));
+    if (shot->camera_keys->len > 0)
+        g_string_append_printf(out, "cameras %u\n", shot->camera_keys->len);
+    for (guint k = 0; k < shot->camera_keys->len; k++) {
+        const CameraKey *key = &g_array_index(shot->camera_keys, CameraKey, k);
+
+        g_string_append_printf(out, "camera %u ", key->frame + 1);
+        append_number(out, key->camera.x);
+        g_string_append_c(out, ' ');
+        append_number(out, key->camera.y);
+        g_string_append_c(out, ' ');
+        append_number(out, key->camera.width);
+        g_string_append_c(out, '\n');
+    }
     g_string_append_printf(out, "levels %u\n", shot_level_count(shot));
     for (guint l = 0; l < shot_level_count(shot); l++) {
         const Level *level = g_ptr_array_index(shot->levels, l);
@@ -401,6 +414,67 @@ static gboolean read_level(Reader *reader, Shot *shot, guint level, GError **err
     return ok;
 }
 
+/* Reads "camera <frame> <x> <y> <width>", the frame from 1. A field that strays
+ * outside the paper, or is smaller than the camera allows, is brought back in
+ * rather than refused: the numbers are saved to two decimals, so one at the
+ * paper's edge can come back a hair over it. */
+static gboolean read_camera_key(const char *line, CameraKey *key)
+{
+    const char *p = line + strlen("camera");
+    double value[3];
+
+    if (*p != ' ' || !g_ascii_isdigit(p[1]))
+        return FALSE;
+    char *end;
+    guint64 frame = g_ascii_strtoull(p + 1, &end, 10);
+
+    if (frame < 1 || frame > G_MAXINT)
+        return FALSE;
+    p = end;
+    for (int i = 0; i < 3; i++) {
+        if (*p != ' ' || g_ascii_isspace(p[1]))
+            return FALSE;
+        p++;
+        value[i] = g_ascii_strtod(p, &end);
+        if (end == p || !isfinite(value[i]))
+            return FALSE;
+        p = end;
+    }
+    if (*p != '\0' || value[2] <= 0)
+        return FALSE;
+    key->frame = (guint)frame - 1;
+    key->camera = camera_clamp((Camera){ value[0], value[1], value[2] });
+    return TRUE;
+}
+
+/* Reads the "cameras <number>" line, if there is one, and the camera lines it
+ * promises, which must come in order of frame. */
+static gboolean read_cameras(Reader *reader, Shot *shot, GError **error)
+{
+    const char *line = next_line(reader);
+    guint count = 0;
+    int used = -1;
+
+    if (line == NULL || strncmp(line, "cameras", strlen("cameras")) != 0) {
+        reader->next--;
+        return TRUE;
+    }
+    if (sscanf(line, "cameras %u%n", &count, &used) != 1 || used != (int)strlen(line) ||
+        count == 0 || !g_ascii_isdigit(line[8]))
+        return fail(error, reader, "\u201ccameras <number>\u201d, at least 1");
+    for (guint k = 0; k < count; k++) {
+        CameraKey key;
+
+        line = next_line(reader);
+        if (line == NULL || !read_camera_key(line, &key))
+            return fail(error, reader, "\u201ccamera <frame> <x> <y> <width>\u201d");
+        if (k > 0 && key.frame <= g_array_index(shot->camera_keys, CameraKey, k - 1).frame)
+            return fail(error, reader, "a camera frame after the one before");
+        g_array_append_val(shot->camera_keys, key);
+    }
+    return TRUE;
+}
+
 static gboolean read_shot(Reader *reader, Shot *shot, GError **error)
 {
     const char *line = next_line(reader);
@@ -435,6 +509,8 @@ static gboolean read_shot(Reader *reader, Shot *shot, GError **error)
             reader->next--;
         }
     }
+    if (version >= 10 && !read_cameras(reader, shot, error))
+        return FALSE;
     if (version >= 4) {
         line = next_line(reader);
         if (line == NULL || sscanf(line, "levels %u%n", &levels, &used) != 1 ||

@@ -49,6 +49,15 @@ void render_shot(cairo_t *cr, const PaperRect *rect, const Shot *shot, gboolean 
  * nothing showing through. Lines are kept thick enough to see. */
 void render_thumbnail(cairo_t *cr, const PaperRect *rect, const Drawing *drawing);
 
+/* Marks the camera's field on the paper already painted by render_shot: when it
+ * isn't the whole paper, the paper outside it is dimmed, and its edge is outlined.
+ * With handles, it is outlined even when it is the whole paper, and its corners
+ * are marked as the places to pull it larger or smaller. */
+void render_camera(cairo_t *cr, const PaperRect *rect, const Camera *camera, gboolean handles);
+
+/* The side, in area pixels, of the square drawn at each corner of the field. */
+#define CAMERA_HANDLE_SIZE 10.0
+
 /* The grey of the desk the paper lies on. */
 #define DESK_RGB 0.33, 0.34, 0.36
 

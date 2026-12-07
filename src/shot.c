@@ -21,6 +21,7 @@ typedef enum {
     EDIT_ADD_FILL,
     EDIT_MOVE_LEVEL,
     EDIT_REMOVE_FILL,
+    EDIT_SET_CAMERA,
 } EditKind;
 
 /* Edits to the shot as a whole rather than to the selected level. */
@@ -28,7 +29,7 @@ static gboolean edit_is_shot_wide(EditKind kind)
 {
     return kind == EDIT_ADD_LEVEL || kind == EDIT_DELETE_LEVEL || kind == EDIT_SET_BACKGROUND ||
            kind == EDIT_SET_LEVEL_HIDDEN || kind == EDIT_SET_LEVEL_LOCKED ||
-           kind == EDIT_MOVE_LEVEL;
+           kind == EDIT_MOVE_LEVEL || kind == EDIT_SET_CAMERA;
 }
 
 typedef struct {
@@ -39,6 +40,11 @@ typedef struct {
     guint moved_to; /* for moving a level, the index it moved to */
     guint fill_index; /* for removing a fill, its place among the drawing's fills */
     guint drawing; /* index of the drawing added or deleted, or given the stroke */
+    /* For setting or removing a camera position on `frame`: the position the frame
+     * gets back when the edit is next undone or redone, each swapping it with the
+     * shot's, as camera if key_present, or none if not. */
+    Camera camera;
+    gboolean key_present;
     guint64 id;
     /* The stroke, drawing or level that is out of the shot while it is in this
      * state: what undo took away for an add, what the delete took away for a
@@ -173,6 +179,39 @@ static void select_level(Shot *shot, guint index)
     view_level(shot, index);
 }
 
+double camera_height(const Camera *camera)
+{
+    return camera->width * PAPER_HEIGHT / PAPER_WIDTH;
+}
+
+Camera camera_whole_paper(void)
+{
+    return (Camera){ 0, 0, PAPER_WIDTH };
+}
+
+Camera camera_clamp(Camera camera)
+{
+    if (!isfinite(camera.x) || !isfinite(camera.y) || !isfinite(camera.width))
+        return camera_whole_paper();
+    camera.width = CLAMP(camera.width, CAMERA_MIN_WIDTH, PAPER_WIDTH);
+    camera.x = CLAMP(camera.x, 0, PAPER_WIDTH - camera.width);
+    camera.y = CLAMP(camera.y, 0, PAPER_HEIGHT - camera_height(&camera));
+    return camera;
+}
+
+gboolean camera_equal(const Camera *a, const Camera *b)
+{
+    return a->x == b->x && a->y == b->y && a->width == b->width;
+}
+
+Camera camera_between(const Camera *a, const Camera *b, double t)
+{
+    Camera between = { a->x + (b->x - a->x) * t, a->y + (b->y - a->y) * t,
+                       a->width + (b->width - a->width) * t };
+
+    return camera_clamp(between);
+}
+
 Shot *shot_new(void)
 {
     Shot *shot = g_new0(Shot, 1);
@@ -181,6 +220,7 @@ Shot *shot_new(void)
     g_ptr_array_add(shot->levels, level_new(DEFAULT_HOLD));
     view_level(shot, 0);
     shot->frame = 0;
+    shot->camera_keys = g_array_new(FALSE, FALSE, sizeof(CameraKey));
     shot->mark_first = -1;
     shot->mark_last = -1;
     shot->undo_stack = g_array_new(FALSE, FALSE, sizeof(Edit));
@@ -198,6 +238,7 @@ void shot_free(Shot *shot)
     g_array_free(shot->undo_stack, TRUE);
     g_ptr_array_free(shot->levels, TRUE);
     g_free(shot->background);
+    g_array_free(shot->camera_keys, TRUE);
     g_free(shot);
 }
 
@@ -660,6 +701,123 @@ gboolean shot_set_background(Shot *shot, const char *path)
 
     shot->background = g_strdup(path);
     record_edit(shot, (Edit){ .kind = EDIT_SET_BACKGROUND, .removed = old });
+    return TRUE;
+}
+
+/* The index of the first key on frame or after it: where a key on frame is, if
+ * there is one, or would go. */
+static guint camera_key_index(const Shot *shot, guint frame)
+{
+    guint i = 0;
+
+    while (i < shot->camera_keys->len && g_array_index(shot->camera_keys, CameraKey, i).frame < frame)
+        i++;
+    return i;
+}
+
+const CameraKey *shot_camera_key_at(const Shot *shot, guint frame)
+{
+    guint i = camera_key_index(shot, frame);
+
+    if (i < shot->camera_keys->len && g_array_index(shot->camera_keys, CameraKey, i).frame == frame)
+        return &g_array_index(shot->camera_keys, CameraKey, i);
+    return NULL;
+}
+
+Camera shot_camera_at(const Shot *shot, guint frame)
+{
+    guint after = camera_key_index(shot, frame);
+
+    if (shot->camera_keys->len == 0)
+        return camera_whole_paper();
+    if (after < shot->camera_keys->len &&
+        g_array_index(shot->camera_keys, CameraKey, after).frame == frame)
+        return g_array_index(shot->camera_keys, CameraKey, after).camera;
+    if (after == 0)
+        return g_array_index(shot->camera_keys, CameraKey, 0).camera;
+    if (after == shot->camera_keys->len)
+        return g_array_index(shot->camera_keys, CameraKey, after - 1).camera;
+
+    const CameraKey *from = &g_array_index(shot->camera_keys, CameraKey, after - 1);
+    const CameraKey *to = &g_array_index(shot->camera_keys, CameraKey, after);
+
+    return camera_between(&from->camera, &to->camera,
+                          (double)(frame - from->frame) / (double)(to->frame - from->frame));
+}
+
+void shot_begin_camera(Shot *shot)
+{
+    shot->camera_id = 0;
+}
+
+/* Gives frame the position camera, or with present FALSE none, and returns
+ * whether it had one and what, so the edit can put it back. */
+static gboolean put_camera_key(Shot *shot, guint frame, gboolean present, Camera camera,
+                               Camera *old)
+{
+    guint i = camera_key_index(shot, frame);
+    gboolean had = i < shot->camera_keys->len &&
+                   g_array_index(shot->camera_keys, CameraKey, i).frame == frame;
+
+    *old = had ? g_array_index(shot->camera_keys, CameraKey, i).camera : camera_whole_paper();
+    if (had && present) {
+        g_array_index(shot->camera_keys, CameraKey, i).camera = camera;
+    } else if (had) {
+        g_array_remove_index(shot->camera_keys, i);
+    } else if (present) {
+        CameraKey key = { frame, camera };
+
+        g_array_insert_val(shot->camera_keys, i, key);
+    }
+    return had;
+}
+
+static gboolean set_camera(Shot *shot, guint frame, Camera camera, gboolean dragging)
+{
+    if (frame >= shot_frame_count(shot))
+        return FALSE;
+    camera = camera_clamp(camera);
+
+    const CameraKey *key = shot_camera_key_at(shot, frame);
+
+    if (key != NULL && camera_equal(&key->camera, &camera))
+        return FALSE;
+
+    gboolean continues = dragging && shot->undo_stack->len > 0 && shot->camera_id != 0 &&
+                         shot_edit_state(shot) == shot->camera_id && shot->camera_frame == frame;
+    Camera old;
+
+    if (!continues) {
+        record_edit(shot, (Edit){ .kind = EDIT_SET_CAMERA, .frame = frame,
+                                  .camera = key != NULL ? key->camera : camera_whole_paper(),
+                                  .key_present = key != NULL });
+        shot->camera_id = dragging ? shot->last_edit_id : 0;
+        shot->camera_frame = frame;
+    }
+    put_camera_key(shot, frame, TRUE, camera, &old);
+    return TRUE;
+}
+
+gboolean shot_set_camera(Shot *shot, guint frame, Camera camera)
+{
+    return set_camera(shot, frame, camera, FALSE);
+}
+
+gboolean shot_drag_camera(Shot *shot, guint frame, Camera camera)
+{
+    return set_camera(shot, frame, camera, TRUE);
+}
+
+gboolean shot_remove_camera_key(Shot *shot, guint frame)
+{
+    const CameraKey *key = shot_camera_key_at(shot, frame);
+    Camera old;
+
+    if (key == NULL)
+        return FALSE;
+    record_edit(shot, (Edit){ .kind = EDIT_SET_CAMERA, .frame = frame, .camera = key->camera,
+                              .key_present = TRUE });
+    put_camera_key(shot, frame, FALSE, camera_whole_paper(), &old);
     return TRUE;
 }
 
@@ -1171,6 +1329,19 @@ static void swap_background(Shot *shot, Edit *edit)
     edit->removed = shown;
 }
 
+/* The edit holds the position the frame doesn't have right now (or that it has
+ * none); undo and redo each swap it with the shot's. The sheet goes to the frame,
+ * so the change is on show. */
+static void swap_camera(Shot *shot, Edit *edit)
+{
+    Camera shown;
+    gboolean had = put_camera_key(shot, edit->frame, edit->key_present, edit->camera, &shown);
+
+    edit->key_present = had;
+    edit->camera = shown;
+    land_on_frame(shot, edit->frame);
+}
+
 /* Undoing or redoing an erase makes that drawing current, with the strokes it
  * had on the other side of the edit. */
 static void swap_strokes(Shot *shot, Edit *edit)
@@ -1259,6 +1430,9 @@ static gboolean undo_one(Shot *shot)
     case EDIT_SET_LEVEL_LOCKED:
         flip_flag(shot, &edit);
         break;
+    case EDIT_SET_CAMERA:
+        swap_camera(shot, &edit);
+        break;
     case EDIT_MOVE_LEVEL:
         move_level(shot, edit.moved_to, edit.level);
         break;
@@ -1344,6 +1518,9 @@ static void redo_one(Shot *shot)
     case EDIT_SET_LEVEL_HIDDEN:
     case EDIT_SET_LEVEL_LOCKED:
         flip_flag(shot, &edit);
+        break;
+    case EDIT_SET_CAMERA:
+        swap_camera(shot, &edit);
         break;
     case EDIT_MOVE_LEVEL:
         move_level(shot, edit.level, edit.moved_to);
