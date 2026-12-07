@@ -1,9 +1,14 @@
 #include <gtk/gtk.h>
+#include <math.h>
+#include <stdarg.h>
 
 #include "camera.h"
 #include "render.h"
 #include "shot.h"
+#include "audio_loop.h"
+#include "scrub.h"
 #include "shot_file.h"
+#include "sound.h"
 #include "strip.h"
 #include "xsheet.h"
 
@@ -93,6 +98,32 @@ typedef struct {
     char *background_path;
     gboolean background_missing;
 
+    /* The recording the shot is timed to, read from the shot's sound path in the
+     * same way: kept only as how loud it is. If the file can't be read there is
+     * no sound but the path stays in the shot. */
+    Sound *sound;
+    char *sound_path;
+    gboolean sound_missing;
+
+    /* Listening to the sound by dragging along the sheet's sound column: the player,
+     * made when first needed (NULL if this build can't play sound, in which case
+     * no_sound_output is set), and whether the mouse button is down on the column. */
+    Scrubber *scrubber;
+    gboolean no_sound_output;
+    /* All sound off, for watching the frames in silence: not part of the shot, saved,
+     * or undone, and the sound itself, where it starts and its labels are as they were. */
+    gboolean sound_muted;
+
+    /* The sound playing under the loop of frames, when there is a sound: nothing is shown
+     * until the sound is on its way to being heard (play_waiting_for_audio), then the
+     * frames follow the time it is heard at. audio_session counts playbacks, so that a
+     * report of the sound starting is ignored if it comes after playback stopped or
+     * began again. */
+    AudioLoop *audio_loop;
+    gboolean play_waiting_for_audio;
+    guint audio_session;
+    gboolean scrubbing;
+
     gboolean camera_view; /* show only what the camera sees, filling the paper, as the shot will look;
                              nothing can be drawn or dragged on it */
     gboolean light_box; /* show the drawings before and after through the paper */
@@ -164,6 +195,12 @@ static void update_frame_actions(App *app)
                        shot_next_camera_key(app->shot, app->shot->frame, &mark));
     set_action_enabled(app, "previous-camera-position",
                        shot_previous_camera_key(app->shot, app->shot->frame, &mark));
+    set_action_enabled(app, "label-sound-frame", on_row);
+    set_action_enabled(app, "start-sound-here",
+                       app->shot->frame != app->shot->sound_start &&
+                           app->shot->sound != NULL && on_row);
+    set_action_enabled(app, "remove-sound-label",
+                       shot_sound_label_at(app->shot, app->shot->frame) != NULL);
     set_action_enabled(app, "mark-first", on_row);
     set_action_enabled(app, "mark-last", on_row);
     set_action_enabled(app, "clear-marks",
@@ -180,6 +217,7 @@ static void update_title(App *app)
     set_action_enabled(app, "move-level-down", shot_can_move_level(app->shot, -1));
     set_action_enabled(app, "remove-background", app->shot->background != NULL);
     set_action_enabled(app, "reload-background", app->shot->background != NULL);
+    set_action_enabled(app, "remove-sound", app->shot->sound != NULL);
     update_frame_actions(app);
 
     char *name = app->path ? g_filename_display_basename(app->path) : g_strdup("Untitled");
@@ -206,17 +244,39 @@ static void update_title(App *app)
                                         hidden || locked ? " (" : "", hidden ? "hidden" : "",
                                         hidden && locked ? ", " : "", locked ? "locked)" : "")
                       : g_strdup("");
-    char *subtitle = g_strdup_printf("%sDrawing %u of %u \u00b7 %u %s%s%s%s%s%s%s", level,
+    char *sound = NULL;
+
+    if (app->sound != NULL) {
+        guint sound_frames = sound_frame_count(app->sound, XSHEET_FRAMES_PER_SECOND);
+
+        sound = g_strdup_printf(" \u00b7 sound %u %s", sound_frames,
+                                sound_frames == 1 ? "frame" : "frames");
+        if (app->shot->sound_start > 0) {
+            char *placed = g_strdup_printf("%s from frame %u", sound, app->shot->sound_start + 1);
+
+            g_free(sound);
+            sound = placed;
+        }
+    }
+    char *subtitle = g_strdup_printf("%sDrawing %u of %u \u00b7 %u %s%s%s%s%s%s%s%s%s%s%s", level,
                                      app->shot->current + 1, shot_count(app->shot), frames,
                                      frames == 1 ? "frame" : "frames", range ? range : "",
                                      app->playing ? " \u00b7 playing" : "",
                                      app->camera_view ? " \u00b7 camera view" : "",
                                      app->light_box ? "" : " \u00b7 light box off",
                                      app->background_missing ? " \u00b7 background not found" : "",
+                                     sound != NULL ? sound : "",
+                                     app->sound_missing ? " \u00b7 sound not found" : "",
+                                     app->sound_muted && app->sound != NULL ? " \u00b7 sound muted" : "",
+                                     app->no_sound_output ? " \u00b7 this build can\u2019t play sound"
+                                     : (app->scrubber != NULL && scrubber_failed(app->scrubber)) ||
+                                       (app->audio_loop != NULL && audio_loop_failed(app->audio_loop))
+                                         ? " \u00b7 can\u2019t play sound" : "",
                                      app->wash_background && !app->playing && app->shot->background != NULL
                                          ? " \u00b7 background washed out" : "");
     g_free(level);
     g_free(range);
+    g_free(sound);
     gtk_header_bar_set_subtitle(GTK_HEADER_BAR(app->header), subtitle);
     g_free(subtitle);
 }
@@ -305,9 +365,28 @@ static void refresh_background(App *app, gboolean force)
     }
 }
 
+/* Reads the shot's sound if it isn't the one already read; with force, reads it
+ * again even then, as after recording over the file. */
+static void refresh_sound(App *app, gboolean force)
+{
+    const char *path = app->shot->sound;
+
+    if (!force && g_strcmp0(path, app->sound_path) == 0)
+        return;
+    g_clear_pointer(&app->sound, sound_free);
+    g_free(app->sound_path);
+    app->sound_path = g_strdup(path);
+    app->sound_missing = FALSE;
+    if (path == NULL)
+        return;
+    app->sound = sound_load(path, NULL);
+    app->sound_missing = app->sound == NULL;
+}
+
 static void show_current_drawing(App *app)
 {
     refresh_background(app, FALSE);
+    refresh_sound(app, FALSE);
     end_drag(app);
     app->entry_len = 0;
     app->cache_valid = FALSE;
@@ -317,10 +396,19 @@ static void show_current_drawing(App *app)
     gtk_widget_queue_draw(app->canvas);
 }
 
+static void stop_audio_loop(App *app)
+{
+    audio_loop_free(app->audio_loop);
+    app->audio_loop = NULL;
+    app->play_waiting_for_audio = FALSE;
+    app->audio_session++;
+}
+
 static void stop_playback(App *app)
 {
     if (!app->playing)
         return;
+    stop_audio_loop(app);
     app->playing = FALSE;
     gtk_widget_remove_tick_callback(app->canvas, app->tick_id);
     app->tick_id = 0;
@@ -354,6 +442,8 @@ static gboolean on_playback_tick(GtkWidget *widget, GdkFrameClock *clock, gpoint
     gint64 now = gdk_frame_clock_get_frame_time(clock);
     (void)widget;
 
+    if (app->play_waiting_for_audio)
+        return G_SOURCE_CONTINUE;
     if (app->play_start < 0)
         app->play_start = now;
     guint first, last;
@@ -364,6 +454,55 @@ static gboolean on_playback_tick(GtkWidget *widget, GdkFrameClock *clock, gpoint
     if (frame != app->play_frame)
         show_playback_frame(app, frame);
     return G_SOURCE_CONTINUE;
+}
+
+typedef struct {
+    App *app;
+    guint session;
+    gint64 heard_at;
+} AudioStart;
+
+/* The sound is on its way to being heard at start->heard_at, so the frames count from there. */
+static gboolean audio_started_on_main_thread(gpointer data)
+{
+    AudioStart *start = data;
+    App *app = start->app;
+
+    if (app->playing && app->play_waiting_for_audio && start->session == app->audio_session) {
+        app->play_start = start->heard_at;
+        app->play_waiting_for_audio = FALSE;
+    }
+    g_free(start);
+    return G_SOURCE_REMOVE;
+}
+
+/* Called from the sound's own thread. */
+static void on_audio_started(gpointer user_data, gint64 heard_at)
+{
+    AudioStart *template = user_data;
+    AudioStart *start = g_new(AudioStart, 1);
+
+    *start = *template;
+    start->heard_at = heard_at;
+    g_main_context_invoke(NULL, audio_started_on_main_thread, start);
+}
+
+/* Starts the sound under the frames first to last, from where the sound is when the loop
+ * begins: before the sound starts the loop is quiet. The frames wait for it. */
+static void start_audio_loop(App *app, guint first, guint last)
+{
+    static AudioStart start;
+    guint rate;
+    gsize count;
+    double seconds = (double)(last - first + 1) / XSHEET_FRAMES_PER_SECOND;
+    double from = ((double)first - (double)app->shot->sound_start) / XSHEET_FRAMES_PER_SECOND;
+    gint16 *pcm = sound_loop(app->sound, from, seconds, &rate, &count);
+
+    start = (AudioStart){ app, app->audio_session, 0 };
+    app->audio_loop = audio_loop_new_for_system(pcm, count, rate, seconds, app->sound_muted,
+                                               on_audio_started, &start);
+    app->no_sound_output = app->audio_loop == NULL;
+    app->play_waiting_for_audio = app->audio_loop != NULL;
 }
 
 static void start_playback(App *app)
@@ -377,6 +516,8 @@ static void start_playback(App *app)
     app->playing = TRUE;
     app->play_start = -1;
     app->cache_valid = FALSE;
+    if (app->sound != NULL)
+        start_audio_loop(app, first, last);
     app->tick_id = gtk_widget_add_tick_callback(app->canvas, on_playback_tick, app, NULL);
     show_playback_frame(app, first);
     update_title(app);
@@ -860,6 +1001,7 @@ typedef struct {
     gboolean in_range;  /* between the marks, so played */
     gboolean first_mark;
     gboolean last_mark;
+    gboolean sound_muted; /* the sound is muted, so its bars are drawn grey */
 } XSheetRow;
 
 static void set_cell_color(cairo_t *cr, gboolean playhead, gboolean present, gboolean current)
@@ -1008,7 +1150,66 @@ static void draw_xsheet_camera_cell(cairo_t *cr, const Shot *shot, const XSheetR
     }
 }
 
-static void draw_xsheet_row(GtkWidget *widget, cairo_t *cr, const Shot *shot,
+/* The bars for one row of the sound's column: how loud the recording is through the
+ * frame, one for each slice of it, out from middle by up to reach. */
+static void draw_sound_bars(cairo_t *cr, const Sound *sound, guint start, guint frame,
+                            XSheetRect row, double middle, double reach, gboolean muted)
+{
+    double slice = row.height / XSHEET_SOUND_SLICES;
+
+    cairo_set_source_rgb(cr, muted ? 0.62 : 0.16, muted ? 0.64 : 0.55, muted ? 0.66 : 0.45);
+    for (guint s = 0; s < XSHEET_SOUND_SLICES; s++) {
+        double level = xsheet_sound_level(sound, start, frame, s);
+
+        if (level <= 0)
+            continue;
+        double half = MAX(level * reach, 0.5);
+
+        cairo_rectangle(cr, middle - half, row.y + s * slice, 2 * half, slice);
+        cairo_fill(cr);
+    }
+}
+
+/* The sound's cell on a row: a strip at the left with the label left on the frame, if
+ * any, and beside it how loud the recording is through the frame, as bars out from
+ * the middle of the rest of the column. A labelled frame also has a line across its
+ * top, where the sound it names begins. */
+static void draw_xsheet_sound_cell(GtkWidget *widget, cairo_t *cr, const Shot *shot,
+                                   const Sound *sound, const XSheetRow *r)
+{
+    guint levels = shot_level_count(shot);
+    XSheetRect row = xsheet_row_rect(levels, r->frame);
+    double x = xsheet_sound_column_x(levels);
+    double wave_width = XSHEET_SOUND_WIDTH - XSHEET_SOUND_LABEL_WIDTH;
+    double middle = x + XSHEET_SOUND_LABEL_WIDTH + wave_width / 2.0;
+    const char *label = r->blank ? NULL : shot_sound_label_at(shot, r->frame);
+
+    set_cell_color(cr, r->playhead, !r->blank, FALSE);
+    cairo_rectangle(cr, x, row.y, XSHEET_SOUND_WIDTH, row.height);
+    cairo_fill(cr);
+    if (sound != NULL)
+        draw_sound_bars(cr, sound, shot->sound_start, r->frame, row, middle, wave_width / 2.0 - 4,
+                         r->sound_muted);
+    if (label == NULL)
+        return;
+
+    char *escaped = g_markup_escape_text(label, -1);
+    char *text = g_strdup_printf("<small><b>%s</b></small>", escaped);
+
+    cairo_set_source_rgb(cr, 0.98, 0.93, 0.70);
+    cairo_rectangle(cr, x + 1, row.y + 3, XSHEET_SOUND_LABEL_WIDTH - 2, row.height - 5);
+    cairo_fill(cr);
+    cairo_set_source_rgb(cr, 0.55, 0.28, 0.02);
+    draw_text_in(widget, cr, text, x + 1, row.y + 3, XSHEET_SOUND_LABEL_WIDTH - 2, row.height - 5,
+                 FALSE);
+    cairo_set_source_rgb(cr, 0.90, 0.45, 0.05);
+    cairo_rectangle(cr, x, row.y, XSHEET_SOUND_WIDTH, 2);
+    cairo_fill(cr);
+    g_free(text);
+    g_free(escaped);
+}
+
+static void draw_xsheet_row(GtkWidget *widget, cairo_t *cr, const Shot *shot, const Sound *sound,
                             const XSheetRow *r)
 {
     guint levels = shot_level_count(shot);
@@ -1028,6 +1229,7 @@ static void draw_xsheet_row(GtkWidget *widget, cairo_t *cr, const Shot *shot,
 
     for (guint level = 0; level < levels; level++)
         draw_xsheet_cell(widget, cr, shot, level, r);
+    draw_xsheet_sound_cell(widget, cr, shot, sound, r);
     draw_xsheet_camera_cell(cr, shot, r);
 
     /* Rules between frames, heavier at each second. */
@@ -1049,6 +1251,8 @@ static void draw_xsheet_row(GtkWidget *widget, cairo_t *cr, const Shot *shot,
         cairo_move_to(cr, x - 0.5, row.y);
         cairo_line_to(cr, x - 0.5, row.y + row.height);
     }
+    cairo_move_to(cr, xsheet_sound_column_x(levels) - 0.5, row.y);
+    cairo_line_to(cr, xsheet_sound_column_x(levels) - 0.5, row.y + row.height);
     cairo_move_to(cr, xsheet_camera_column_x(levels) - 0.5, row.y);
     cairo_line_to(cr, xsheet_camera_column_x(levels) - 0.5, row.y + row.height);
     cairo_stroke(cr);
@@ -1128,8 +1332,9 @@ static gboolean on_xsheet_draw(GtkWidget *widget, cairo_t *cr, gpointer user_dat
         row.last_mark = frame == shot->mark_last;
         row.cursor = !app->playing && (guint)frame == shot->frame;
         row.playhead = app->playing && (guint)frame == app->play_frame;
+        row.sound_muted = app->sound_muted;
         row.entry = row.cursor && app->entry_len > 0 ? app->entry : NULL;
-        draw_xsheet_row(widget, cr, shot, &row);
+        draw_xsheet_row(widget, cr, shot, app->sound, &row);
     }
     return TRUE;
 }
@@ -1196,6 +1401,57 @@ static void draw_lock(cairo_t *cr, XSheetRect rect, gboolean locked)
     cairo_restore(cr);
 }
 
+/* The switch under "Sound": a speaker with sound waves coming from it and the word "on"
+ * when the sound is on, and the speaker crossed out with "muted" on a dark red ground
+ * when it is not. */
+static void draw_mute_switch(GtkWidget *widget, cairo_t *cr, XSheetRect rect, gboolean muted)
+{
+    double cy = rect.y + rect.height / 2;
+    double sx = rect.x + 4;
+
+    if (muted)
+        cairo_set_source_rgb(cr, 0.70, 0.18, 0.18);
+    else
+        cairo_set_source_rgb(cr, 0.95, 0.98, 0.96);
+    cairo_rectangle(cr, rect.x, rect.y, rect.width, rect.height);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgb(cr, 0.35, 0.40, 0.38);
+    cairo_set_line_width(cr, 1);
+    cairo_save(cr);
+    cairo_translate(cr, 0.5, 0.5);
+    cairo_rectangle(cr, rect.x, rect.y, rect.width - 1, rect.height - 1);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+
+    /* The speaker: a small box and a cone. */
+    if (muted)
+        cairo_set_source_rgb(cr, 1, 1, 1);
+    else
+        cairo_set_source_rgb(cr, 0.12, 0.30, 0.25);
+    cairo_move_to(cr, sx, cy - 2);
+    cairo_line_to(cr, sx + 3, cy - 2);
+    cairo_line_to(cr, sx + 7, cy - 5);
+    cairo_line_to(cr, sx + 7, cy + 5);
+    cairo_line_to(cr, sx + 3, cy + 2);
+    cairo_line_to(cr, sx, cy + 2);
+    cairo_close_path(cr);
+    cairo_fill(cr);
+    cairo_set_line_width(cr, 1.3);
+    if (muted) {
+        cairo_move_to(cr, sx + 9, cy - 3);
+        cairo_line_to(cr, sx + 14, cy + 3);
+        cairo_move_to(cr, sx + 14, cy - 3);
+        cairo_line_to(cr, sx + 9, cy + 3);
+    } else {
+        cairo_arc(cr, sx + 7, cy, 4, -G_PI / 3, G_PI / 3);
+        cairo_move_to(cr, sx + 7 + 7 * cos(G_PI / 3), cy - 7 * sin(G_PI / 3));
+        cairo_arc(cr, sx + 7, cy, 7, -G_PI / 3, G_PI / 3);
+    }
+    cairo_stroke(cr);
+    draw_text_in(widget, cr, muted ? "<small><b>muted</b></small>" : "<small>on</small>",
+                 rect.x + 18, rect.y, rect.width - 20, rect.height, FALSE);
+}
+
 static gboolean on_xsheet_header_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data)
 {
     App *app = user_data;
@@ -1223,6 +1479,19 @@ static gboolean on_xsheet_header_draw(GtkWidget *widget, cairo_t *cr, gpointer u
         draw_eye(cr, xsheet_header_eye_rect(app->shot->level, level), l->hidden);
         draw_lock(cr, xsheet_header_lock_rect(app->shot->level, level), l->locked);
     }
+    double sound_x = xsheet_sound_column_x(levels);
+
+    /* Grey when muted, however the shot is playing or not. */
+    if (app->sound_muted)
+        cairo_set_source_rgb(cr, 0.80, 0.81, 0.83);
+    else
+        cairo_set_source_rgb(cr, 0.60, 0.82, 0.74);
+    cairo_rectangle(cr, sound_x, 0, XSHEET_SOUND_WIDTH - 1, XSHEET_HEADER_HEIGHT - 1);
+    cairo_fill(cr);
+    cairo_set_source_rgb(cr, 0.12, 0.12, 0.14);
+    draw_text_in(widget, cr, app->sound_missing ? "<small>Sound?</small>" : "<small>Sound</small>",
+                 sound_x, 0, XSHEET_SOUND_WIDTH - 1, XSHEET_HEADER_LABEL_HEIGHT, FALSE);
+    draw_mute_switch(widget, cr, xsheet_header_mute_rect(levels), app->sound_muted);
     double camera_x = xsheet_camera_column_x(levels);
 
     cairo_set_source_rgb(cr, 0.55, 0.75, 0.95);
@@ -1243,10 +1512,15 @@ static gboolean on_xsheet_header_button_press(GtkWidget *widget, GdkEventButton 
     if (event->button != GDK_BUTTON_PRIMARY || event->type != GDK_BUTTON_PRESS)
         return FALSE;
 
-    stop_playback(app);
     XSheetHeaderHit hit = xsheet_header_hit(shot_level_count(app->shot), app->shot->level,
                                             event->x, event->y);
 
+    /* The switch works while the shot plays, without stopping it. */
+    if (hit.mute) {
+        g_action_group_activate_action(G_ACTION_GROUP(app->window), "mute-sound", NULL);
+        return TRUE;
+    }
+    stop_playback(app);
     if (hit.level < 0)
         return TRUE;
     const Level *level = g_ptr_array_index(app->shot->levels, (guint)hit.level);
@@ -1263,19 +1537,92 @@ static gboolean on_xsheet_header_button_press(GtkWidget *widget, GdkEventButton 
     return TRUE;
 }
 
+static void label_sound_frame(App *app, guint frame);
+
+/* How much of the sound is played at a time while scrubbing, from the moment under
+ * the pointer on. */
+#define SCRUB_GRAIN_SECONDS 0.08
+
+/* Plays the bit of the sound that starts where y, a height on the sheet, is. */
+static void scrub_to(App *app, double y)
+{
+    if (app->sound == NULL || app->sound_muted)
+        return;
+    if (app->scrubber == NULL) {
+        app->scrubber = scrubber_new_for_system();
+        app->no_sound_output = app->scrubber == NULL;
+    }
+    if (app->scrubber == NULL)
+        return;
+
+    guint rate;
+    gsize count;
+    gint16 *grain = sound_grain(app->sound, xsheet_sound_time_at(app->shot->sound_start, y),
+                                SCRUB_GRAIN_SECONDS, &rate, &count);
+
+    if (grain != NULL)
+        scrubber_play(app->scrubber, grain, count, rate);
+    g_free(grain);
+}
+
+static gboolean on_xsheet_button_release(GtkWidget *widget, GdkEventButton *event,
+                                         gpointer user_data)
+{
+    App *app = user_data;
+    (void)widget;
+
+    if (event->button == GDK_BUTTON_PRIMARY)
+        app->scrubbing = FALSE;
+    return TRUE;
+}
+
+/* Dragging along the sound column keeps the sheet on the row under the pointer and
+ * plays the sound there. */
+static gboolean on_xsheet_motion(GtkWidget *widget, GdkEventMotion *event, gpointer user_data)
+{
+    App *app = user_data;
+    (void)widget;
+
+    if (!app->scrubbing)
+        return FALSE;
+
+    guint frames = xsheet_frame_count(app->shot);
+    int row = event->y < 0 ? 0 : xsheet_frame_at(frames, event->y);
+
+    if (row < 0)
+        row = (int)frames;
+    if (shot_select_frame(app->shot, (guint)row)) {
+        app->entry_len = 0;
+        show_current_drawing(app);
+    }
+    scrub_to(app, event->y);
+    return TRUE;
+}
+
 static gboolean on_xsheet_button_press(GtkWidget *widget, GdkEventButton *event,
                                        gpointer user_data)
 {
     App *app = user_data;
     (void)widget;
 
-    if (event->button != GDK_BUTTON_PRIMARY || event->type != GDK_BUTTON_PRESS)
+    if (event->button != GDK_BUTTON_PRIMARY ||
+        (event->type != GDK_BUTTON_PRESS && event->type != GDK_2BUTTON_PRESS))
         return FALSE;
 
     stop_playback(app);
     XSheetHit hit = xsheet_hit(app->shot, event->x, event->y);
     if (hit.part == XSHEET_PART_NONE)
         return TRUE;
+    if (event->type == GDK_2BUTTON_PRESS) {
+        /* The first click of the pair has already put the sheet on the row. */
+        if (hit.sound && (guint)hit.frame == app->shot->frame)
+            label_sound_frame(app, app->shot->frame);
+        return TRUE;
+    }
+    if (hit.sound) {
+        app->scrubbing = TRUE;
+        scrub_to(app, event->y);
+    }
 
     app->entry_len = 0;
     gboolean moved = shot_select_level(app->shot, (guint)hit.level);
@@ -1412,6 +1759,8 @@ static cairo_surface_t *read_picture(const char *path, GError **error)
 }
 
 static void show_error(App *app, const char *message, const GError *error);
+static void show_message(App *app, const char *message, const char *format, ...)
+    G_GNUC_PRINTF(3, 4);
 
 static void on_set_background(GSimpleAction *action, GVariant *parameter, gpointer user_data)
 {
@@ -1483,6 +1832,161 @@ static void on_reload_background(GSimpleAction *action, GVariant *parameter, gpo
     show_current_drawing(app);
 }
 
+static void on_set_sound(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    GtkFileChooserNative *chooser = gtk_file_chooser_native_new(
+        "Choose Sound", GTK_WINDOW(app->window), GTK_FILE_CHOOSER_ACTION_OPEN, "_Choose",
+        "_Cancel");
+    GtkFileChooser *fc = GTK_FILE_CHOOSER(chooser);
+    GtkFileFilter *wav = gtk_file_filter_new();
+
+    gtk_file_filter_set_name(wav, "WAV recordings");
+    gtk_file_filter_add_mime_type(wav, "audio/x-wav");
+    gtk_file_filter_add_mime_type(wav, "audio/wav");
+    gtk_file_filter_add_pattern(wav, "*.wav");
+    gtk_file_filter_add_pattern(wav, "*.WAV");
+    gtk_file_chooser_add_filter(fc, wav);
+    if (app->shot->sound != NULL)
+        gtk_file_chooser_set_filename(fc, app->shot->sound);
+    else if (app->path != NULL) {
+        char *dir = g_path_get_dirname(app->path);
+        gtk_file_chooser_set_current_folder(fc, dir);
+        g_free(dir);
+    }
+
+    if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(chooser)) == GTK_RESPONSE_ACCEPT) {
+        char *path = gtk_file_chooser_get_filename(fc);
+        GError *error = NULL;
+        Sound *sound = sound_load(path, &error);
+
+        stop_playback(app);
+        if (sound == NULL) {
+            char *name = g_filename_display_name(path);
+            char *message = g_strdup_printf("Couldn\u2019t use \u201c%s\u201d", name);
+            show_error(app, message, error);
+            g_free(message);
+            g_free(name);
+            g_error_free(error);
+        } else {
+            sound_free(sound);
+            if (!shot_set_sound(app->shot, path))
+                refresh_sound(app, TRUE); /* the same file, perhaps changed */
+            show_current_drawing(app);
+        }
+        g_free(path);
+    }
+    g_object_unref(chooser);
+}
+
+static void on_remove_sound(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    stop_playback(app);
+    if (shot_set_sound(app->shot, NULL))
+        show_current_drawing(app);
+}
+
+/* Asks what to label the sheet's frame with, to mark a sound there, showing the label it
+ * has now; leaving the label empty takes it off. */
+static void label_sound_frame(App *app, guint frame)
+{
+    if (frame >= shot_frame_count(app->shot)) {
+        beep(app);
+        return;
+    }
+    stop_playback(app);
+
+    char *title = g_strdup_printf("Label Frame %u", frame + 1);
+    GtkWidget *dialog = gtk_dialog_new_with_buttons(
+        title, GTK_WINDOW(app->window), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+        "_Cancel", GTK_RESPONSE_CANCEL, "_Label", GTK_RESPONSE_ACCEPT, NULL);
+    GtkWidget *area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    GtkWidget *entry = gtk_entry_new();
+    GtkWidget *hint = gtk_label_new("A sound or mouth shape, such as p or th. Leave it empty "
+                                    "to take the label off.");
+    const char *current = shot_sound_label_at(app->shot, frame);
+
+    g_free(title);
+    gtk_entry_set_max_length(GTK_ENTRY(entry), SOUND_LABEL_MAX_CHARS);
+    gtk_entry_set_width_chars(GTK_ENTRY(entry), SOUND_LABEL_MAX_CHARS + 2);
+    gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+    if (current != NULL)
+        gtk_entry_set_text(GTK_ENTRY(entry), current);
+    gtk_label_set_xalign(GTK_LABEL(hint), 0);
+    gtk_box_set_spacing(GTK_BOX(area), 8);
+    gtk_container_set_border_width(GTK_CONTAINER(area), 12);
+    gtk_box_pack_start(GTK_BOX(area), entry, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(area), hint, FALSE, FALSE, 0);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+    gtk_widget_show_all(area);
+
+    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        const char *text = gtk_entry_get_text(GTK_ENTRY(entry));
+
+        if (shot_set_sound_label(app->shot, frame, text))
+            show_current_drawing(app);
+        else if (g_strcmp0(text, current != NULL ? current : "") != 0)
+            beep(app);
+    }
+    gtk_widget_destroy(dialog);
+}
+
+static void on_label_sound_frame(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    label_sound_frame(app, app->shot->frame);
+}
+
+/* Puts the start of the sound on the frame the sheet is on, with the labels beside it
+ * moving along. */
+static void on_start_sound_here(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    stop_playback(app);
+    if (app->shot->sound == NULL || app->shot->frame == app->shot->sound_start)
+        return;
+    if (!shot_can_move_sound_to(app->shot, app->shot->frame)) {
+        beep(app);
+        if (app->shot->frame < shot_frame_count(app->shot)) {
+            guint first = G_MAXUINT;
+
+            for (guint i = 0; i < app->shot->sound_labels->len; i++)
+                first = MIN(first, g_array_index(app->shot->sound_labels, SoundLabel, i).frame);
+            if (first < G_MAXUINT && first + app->shot->frame < app->shot->sound_start)
+                show_message(app, "Couldn\u2019t move the sound there",
+                             "The label on frame %u would be moved to before the first frame. "
+                             "Move or take off the labels at the start first.", first + 1);
+        }
+        return;
+    }
+    if (shot_set_sound_start(app->shot, app->shot->frame))
+        show_current_drawing(app);
+}
+
+static void on_remove_sound_label(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    stop_playback(app);
+    if (shot_set_sound_label(app->shot, app->shot->frame, NULL))
+        show_current_drawing(app);
+}
+
 static void on_undo(GSimpleAction *action, GVariant *parameter, gpointer user_data)
 {
     App *app = user_data;
@@ -1525,6 +2029,19 @@ static void on_delete_frame(GSimpleAction *action, GVariant *parameter, gpointer
     stop_playback(app);
     if (shot_delete_frame(app->shot, app->shot->frame))
         show_current_drawing(app);
+}
+
+static void on_sound_muted_changed(GSimpleAction *action, GVariant *value, gpointer user_data)
+{
+    App *app = user_data;
+
+    g_simple_action_set_state(action, value);
+    app->sound_muted = g_variant_get_boolean(value);
+    if (app->audio_loop != NULL)
+        audio_loop_set_muted(app->audio_loop, app->sound_muted);
+    update_title(app);
+    gtk_widget_queue_draw(app->xsheet_header);
+    gtk_widget_queue_draw(app->xsheet);
 }
 
 static void on_camera_view_changed(GSimpleAction *action, GVariant *value, gpointer user_data)
@@ -1668,6 +2185,22 @@ static void show_error(App *app, const char *message, const GError *error)
     gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", error->message);
     gtk_dialog_run(GTK_DIALOG(dialog));
     gtk_widget_destroy(dialog);
+}
+
+static void show_message(App *app, const char *message, const char *format, ...)
+{
+    va_list args;
+
+    va_start(args, format);
+    char *detail = g_strdup_vprintf(format, args);
+    va_end(args);
+    GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(app->window), GTK_DIALOG_MODAL,
+                                               GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE, "%s",
+                                               message);
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", detail);
+    gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+    g_free(detail);
 }
 
 static void add_shot_filters(GtkFileChooser *chooser, gboolean include_all)
@@ -1900,6 +2433,15 @@ static GtkWidget *edit_menu_button(void)
     g_menu_append(background, "Remove Backgrou_nd", "win.remove-background");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(background));
     g_object_unref(background);
+    GMenu *sound = g_menu_new();
+    g_menu_append(sound, "Set _Sound\u2026", "win.set-sound");
+    g_menu_append(sound, "Remove Sou_nd", "win.remove-sound");
+    g_menu_append(sound, "Start Sound _Here", "win.start-sound-here");
+    g_menu_append(sound, "Mute Soun_d", "win.mute-sound");
+    g_menu_append(sound, "Lab_el Sound Frame\u2026", "win.label-sound-frame");
+    g_menu_append(sound, "Remove Sound _Label", "win.remove-sound-label");
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(sound));
+    g_object_unref(sound);
     GMenu *level = g_menu_new();
     g_menu_append(level, "Add _Level", "win.add-level");
     g_menu_append(level, "Delete L_evel", "win.delete-level");
@@ -2303,6 +2845,11 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { .name = "set-background", .activate = on_set_background },
         { .name = "remove-background", .activate = on_remove_background },
         { .name = "reload-background", .activate = on_reload_background },
+        { .name = "set-sound", .activate = on_set_sound },
+        { .name = "remove-sound", .activate = on_remove_sound },
+        { .name = "start-sound-here", .activate = on_start_sound_here },
+        { .name = "label-sound-frame", .activate = on_label_sound_frame },
+        { .name = "remove-sound-label", .activate = on_remove_sound_label },
         { .name = "toggle-level-visibility", .activate = on_toggle_level_visibility },
         { .name = "toggle-level-lock", .activate = on_toggle_level_lock },
         { .name = "add-level", .activate = on_add_level },
@@ -2312,6 +2859,7 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { .name = "delete-frame", .activate = on_delete_frame },
         { .name = "insert-frame", .activate = on_insert_frame },
         { .name = "camera-view", .state = "false", .change_state = on_camera_view_changed },
+        { .name = "mute-sound", .state = "false", .change_state = on_sound_muted_changed },
         { .name = "next-camera-position", .activate = on_next_camera_position },
         { .name = "previous-camera-position", .activate = on_previous_camera_position },
         { .name = "set-camera-position", .activate = on_set_camera_position },
@@ -2338,11 +2886,15 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { "win.delete-frame", { "Delete", "KP_Delete", NULL } },
         { "win.insert-frame", { "Insert", "KP_Insert", NULL } },
         { "win.camera-view", { "v", NULL } },
+        { "win.mute-sound", { "n", NULL } },
         { "win.next-camera-position", { "<Control>Down", NULL } },
         { "win.previous-camera-position", { "<Control>Up", NULL } },
         { "win.set-camera-position", { "k", NULL } },
         { "win.set-camera-passing", { "j", NULL } },
         { "win.remove-camera-position", { "<Shift>k", NULL } },
+        { "win.start-sound-here", { "s", NULL } },
+        { "win.label-sound-frame", { "m", NULL } },
+        { "win.remove-sound-label", { "<Shift>m", NULL } },
         { "win.mark-first", { "bracketleft", NULL } },
         { "win.mark-last", { "bracketright", NULL } },
         { "win.clear-marks", { "backslash", NULL } },
@@ -2484,7 +3036,8 @@ static void create_window(App *app, GtkApplication *gtk_app)
                      "changed", G_CALLBACK(on_strip_adjustment_changed), app);
 
     app->xsheet = gtk_drawing_area_new();
-    gtk_widget_add_events(app->xsheet, GDK_BUTTON_PRESS_MASK);
+    gtk_widget_add_events(app->xsheet, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
+                                           GDK_BUTTON1_MOTION_MASK);
     gtk_widget_set_tooltip_text(app->xsheet,
                                 "Exposure sheet: the drawing shot on each frame, a column for each level\n"
                                 "Click a frame, type a drawing number and press Enter "
@@ -2492,9 +3045,13 @@ static void create_window(App *app, GtkApplication *gtk_app)
                                 "\u2212 and + hold a run of frames for fewer or more "
                                 "(or press - and +)\n"
                                 "Press the space bar to play the shot at 24 frames a second\n"
-                                "[ and ] mark the first and last frame to play, \\ clears the marks");
+                                "[ and ] mark the first and last frame to play, \\ clears the marks\n"
+                                "Drag along the Sound column to hear the sound under the pointer, "
+                                "and double-click it (or press M) to label a frame");
     g_signal_connect(app->xsheet, "draw", G_CALLBACK(on_xsheet_draw), app);
     g_signal_connect(app->xsheet, "button-press-event", G_CALLBACK(on_xsheet_button_press), app);
+    g_signal_connect(app->xsheet, "button-release-event", G_CALLBACK(on_xsheet_button_release), app);
+    g_signal_connect(app->xsheet, "motion-notify-event", G_CALLBACK(on_xsheet_motion), app);
 
     app->xsheet_header = gtk_drawing_area_new();
     gtk_widget_add_events(app->xsheet_header, GDK_BUTTON_PRESS_MASK);
@@ -2503,7 +3060,9 @@ static void create_window(App *app, GtkApplication *gtk_app)
                                 "Click its eye, or press H, to hide the level or show it again; "
                                 "a hidden level isn't shown on the paper or played\n"
                                 "Click its lock, or press L, to lock the level or unlock it; "
-                                "a locked level can't be drawn on or changed");
+                                "a locked level can't be drawn on or changed\n"
+                                "Click the speaker under Sound, or press N, to mute the sound "
+                                "(playing or not) or bring it back");
     g_signal_connect(app->xsheet_header, "draw", G_CALLBACK(on_xsheet_header_draw), app);
     g_signal_connect(app->xsheet_header, "button-press-event",
                      G_CALLBACK(on_xsheet_header_button_press), app);
@@ -2596,6 +3155,10 @@ int main(int argc, char **argv)
     g_clear_pointer(&app.sheet_cache, cairo_surface_destroy);
     g_clear_pointer(&app.background, cairo_surface_destroy);
     g_free(app.background_path);
+    audio_loop_free(app.audio_loop);
+    scrubber_free(app.scrubber);
+    sound_free(app.sound);
+    g_free(app.sound_path);
     shot_free(app.shot);
     g_free(app.path);
     return status;

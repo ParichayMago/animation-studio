@@ -34,6 +34,13 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | Click the lock beside a level's eye, or `L`, or **Edit** → **Lock or Unlock Level** | Lock the level you are on (or the one whose lock it is) so nothing on it can be changed, or unlock it |
 | **Edit** → **Set Background…**   | Pick a PNG to sit under all the levels, fitted to the paper |
 | **Edit** → **Reload Background** / **Remove Background** | Read the picture again after painting over it / take it away |
+| **Edit** → **Set Sound…**        | Pick a WAV recording, such as dialogue, and see how loud it is beside the frames in the sheet's **Sound** column |
+| **Edit** → **Remove Sound**      | Take the sound away                     |
+| Drag down the **Sound** column   | Hear the sound under the pointer, and put the sheet on the frame it is on |
+| `N`, or click the speaker under **Sound** in the sheet's header, or **Edit** → **Mute Sound** | Switch all sound off, to watch the frames in silence, and back on; the sound, where it starts and its labels are untouched |
+| `S`, or **Edit** → **Start Sound Here** | Begin the sound on the frame the sheet is on, leaving the frames before it as a lead-in, and move its labels along with it |
+| `M`, or double-click the **Sound** column, or **Edit** → **Label Sound Frame…** | Leave a short label such as `p` on the frame the sheet is on, beside the sound; leave it empty to take it off |
+| `Shift`+`M`, or **Edit** → **Remove Sound Label** | Take the label off the frame the sheet is on |
 | `←` or `,`                       | Go to the previous drawing              |
 | `→` or `.`                       | Go to the next drawing                  |
 | `Home` / `End`                   | Go to the first / last drawing          |
@@ -251,6 +258,75 @@ brings it back; the title bar says "background washed out" while it is. This is
 only how the paper is shown, like the light box: it changes nothing in the shot,
 isn't saved, and can't be undone. Playback always shows the background as it is.
 
+A sound is a WAV recording the shot is timed to: **Edit** → **Set Sound…** picks the
+file. It starts on the first frame of the sheet, and the **Sound** column, between the
+levels' columns and the camera's, draws how loud it is down the rows: a bar out from
+the middle of the column, wider the louder, four to a frame, so the frame a word or a
+mouth shape lands on can be read straight across from the drawings. It is drawn
+against the loudest moment in the recording, so a quiet one is as easy to read as a
+loud one. Uncompressed WAV is read, 8, 16, 24 or 32 bits or floating point, with any
+number of channels and any sampling rate. Only the sheet's rows show it, so a recording
+longer than the sheet is drawn as far as the sheet goes; the title bar says how many
+frames the sound reaches into, to tell how much further the sheet has to go. Setting
+or removing it is an edit like any other and
+can be undone; as with a background, the shot keeps only the file's path, and the title
+bar says "sound not found" if the file is gone when the shot is opened.
+
+To find where a sound starts without playing the whole shot, press the mouse in the
+Sound column and drag along it: you hear the eighth of a second of the sound that
+begins where the pointer is, again and again as it moves, and the blue frame follows
+the pointer down the sheet so the frame it is on can be read off. Drag slowly
+over a consonant and the sound begins when the pointer reaches its first frame. Stereo
+recordings are heard as one channel. The sound is played through PulseAudio (or
+PipeWire, which stands in for it), so building with this needs `libpulse-dev`; without
+it the program still builds, draws the sound, and says in the title bar that it can't
+play it.
+
+`Space` plays the dialogue along with the frames. Each time round the loop, whether it is
+the whole shot or the frames between the marks, the sound starts again from where the
+loop's first frame falls against it, so the words land on the same frames every time.
+If the loop begins before the sound does (a lead-in, or the sound placed later with `S`),
+the lead-in is quiet and the sound comes in when its frame does; if the loop ends before
+the sound does, the rest of it is left for the next time round or never heard. The first
+frame waits a moment, about a twentieth of a second, for the sound to get going and then
+the frames follow the time it is heard at, so they stay together however long it plays.
+Hidden levels shorten the loop as they do for playback without sound, and the sound
+stops with the frames.
+
+To watch the mouth shapes once in silence, press `N`, click the speaker under **Sound** at the
+top of the sheet, or choose **Edit** → **Mute Sound**, at any time, even while the loop is
+running: the sound goes quiet. The speaker shows the state whether or not the shot is playing:
+it reads "on" with sound waves, or "muted" crossed out on red, the Sound heading turns grey and
+the waveform is drawn grey, and the title bar says "sound muted". The loop carries on, so when `N` brings the sound back, which can also be done in
+the middle of a loop, it comes in at the place the frames have reached and in step with
+them, not from the start. Muting doesn't touch the shot: the sound, the frame it starts on and
+its labels stay as they were, and nothing is saved or put on the undo list. It stays muted,
+for the next plays, for dragging along the Sound column and for any other shot you open in
+the same window, until you press `N` again. The change is heard within about a twentieth of a
+second.
+
+Once you have found where a sound starts, label its frame: with the sheet on that frame
+(dragging along the Sound column leaves it there), press `M`, or double-click the frame in
+the column, and type a short label, up to five characters, such as `p`, `th` or `ee`. The
+label shows in the strip at the left of the Sound column, with a line across the top of the
+frame, and is saved with the shot, so it is there when the shot is opened again. Typing a
+label on a frame that has one replaces it, and leaving it empty (or `Shift`+`M`) takes it
+off. Labels are edits like any other and can be undone. They belong to the rows of the
+sheet, like the camera's positions, so inserting or deleting frames in a level doesn't move
+them; a label on a row past the end of the sheet is kept but not shown until the sheet grows
+to it. They are kept whether or not the shot has a sound.
+
+A recording with a lead-in before the speech needn't start on the first frame. Put the sheet
+on the frame it should begin on and press `S` (or **Edit** → **Start Sound Here**): the
+sound moves to begin there, the rows before it are silent, dragging along the column plays
+the right part, and the title bar says "from frame 13". The labels move by the same number
+of frames, so each stays against the sound it was put beside, and so does everything after a
+reopen, since the shot file keeps where the sound starts. Moving the sound earlier is
+refused, with a beep and a message, if a label (such as one left in the lead-in) would be
+pushed off the top of the sheet. It can be undone, with the labels, as one edit. Taking the
+sound away puts a later one back on the first frame, without moving any labels; choosing a
+different recording for the same sound keeps its place.
+
 The camera's field is the part of the paper the camera sees. It starts as the whole
 paper on every frame. Pick **Camera** (or press `C`) and a frame appears on the paper with
 a handle at each corner; the paper outside it is dimmed. The frame shows the field on the
@@ -301,7 +377,7 @@ file's name, with a `*` in front while there are unsaved changes; if you start
 a new shot, open another or quit with unsaved changes, you are asked whether
 to save first. The file is plain text, described at the top of
 `src/shot_file.h`; it also keeps the levels, the fills, the exposure sheet, the camera's positions and the background's
-path. A background in the same folder as the shot file, or inside it, is saved as a path
+and sound's paths. A background or sound in the same folder as the shot file, or inside it, is saved as a path
 relative to it, so the folder can be moved or shared with the pictures. Shots saved by earlier
 versions open as a single level, with every drawing on twos, or as long as it was held.
 
@@ -311,6 +387,8 @@ versions open as a single level, with every drawing on twos, or as long as it wa
 - `src/camera.c` – where the camera's field can be taken hold of, and how dragging it moves or resizes it
 - `src/fill.c` – finding the closed shape around a click and tracing its outline for a fill
 - `src/shot_file.c` – saving a shot to a file and reading it back
+- `src/sound.c` – reading a WAV recording as how loud it is from moment to moment, and cutting out short pieces of it to listen to
+- `src/scrub.c` – playing those pieces one after another on a thread of its own as the pointer drags along the sound; `src/audio_loop.c` – playing the sound round and round under the loop of frames; `src/audio_pulse.c` is where both send their sound
 - `src/strip.c` – where each picture sits in the strip down the left
 - `src/xsheet.c` – the rows and level columns of the exposure sheet down the right, what a click on it hits, and which frame playback shows when
 - `src/render.c` – fitting the 4:3 sheet into the window and drawing it with cairo

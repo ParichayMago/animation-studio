@@ -6,6 +6,7 @@
 #include "strip.h"
 #include "xsheet.h"
 #include "shot.h"
+#include "sound.h"
 
 static void test_new_shot_has_one_blank_drawing(void)
 {
@@ -2062,10 +2063,11 @@ static void test_xsheet_columns_for_each_level(void)
     /* Narrow columns, with room in the sheet for the selected one to be wider. */
     g_assert_cmpint(XSHEET_COLUMN_WIDTH, <, XSHEET_SELECTED_COLUMN_WIDTH);
     g_assert_cmpint(xsheet_width(1), ==,
-                    XSHEET_FRAME_WIDTH + XSHEET_SELECTED_COLUMN_WIDTH + XSHEET_CAMERA_WIDTH);
+                    XSHEET_FRAME_WIDTH + XSHEET_SELECTED_COLUMN_WIDTH + XSHEET_SOUND_WIDTH +
+                        XSHEET_CAMERA_WIDTH);
     g_assert_cmpint(xsheet_width(4), ==,
                     XSHEET_FRAME_WIDTH + 3 * XSHEET_COLUMN_WIDTH + XSHEET_SELECTED_COLUMN_WIDTH +
-                        XSHEET_CAMERA_WIDTH);
+                        XSHEET_SOUND_WIDTH + XSHEET_CAMERA_WIDTH);
     g_assert_cmpint(xsheet_width(4), <, XSHEET_FRAME_WIDTH + 4 * 80);
 
     for (guint selected = 0; selected < 3; selected++) {
@@ -2079,9 +2081,11 @@ static void test_xsheet_columns_for_each_level(void)
                                                 : XSHEET_COLUMN_WIDTH);
             edge += xsheet_column_width(selected, level);
         }
-        /* The camera's column takes the rest of the sheet, whichever level is selected. */
-        g_assert_cmpfloat(edge, ==, xsheet_camera_column_x(3));
-        g_assert_cmpfloat(edge + XSHEET_CAMERA_WIDTH, ==, xsheet_width(3));
+        /* The sound's column and then the camera's take the rest of the sheet, whichever
+         * level is selected. */
+        g_assert_cmpfloat(edge, ==, xsheet_sound_column_x(3));
+        g_assert_cmpfloat(edge + XSHEET_SOUND_WIDTH, ==, xsheet_camera_column_x(3));
+        g_assert_cmpfloat(edge + XSHEET_SOUND_WIDTH + XSHEET_CAMERA_WIDTH, ==, xsheet_width(3));
         g_assert_cmpfloat(xsheet_column_x(selected, 3), ==, edge);
         g_assert_cmpint(xsheet_level_at(3, selected, edge), ==, -1);
 
@@ -4457,6 +4461,482 @@ static void test_the_camera_outline_is_painted_only_when_there_is_something_to_s
     cairo_surface_destroy(surface);
 }
 
+/* Sound */
+
+static void test_a_shot_starts_with_no_sound_and_setting_it_can_be_undone(void)
+{
+    Shot *shot = shot_on_twos(2);
+    guint64 saved = shot_edit_state(shot);
+
+    g_assert_null(shot->sound);
+    g_assert_false(shot_set_sound(shot, NULL));
+    g_assert_false(shot_can_undo(shot));
+
+    g_assert_true(shot_set_sound(shot, "/audio/take1.wav"));
+    g_assert_cmpstr(shot->sound, ==, "/audio/take1.wav");
+    g_assert_cmpuint(shot_edit_state(shot), !=, saved);
+    g_assert_false(shot_set_sound(shot, "/audio/take1.wav"));
+    g_assert_true(shot_set_sound(shot, "/audio/take2.wav"));
+
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpstr(shot->sound, ==, "/audio/take1.wav");
+    g_assert_true(shot_undo(shot));
+    g_assert_null(shot->sound);
+    g_assert_cmpuint(shot_edit_state(shot), ==, saved);
+    g_assert_true(shot_redo(shot));
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpstr(shot->sound, ==, "/audio/take2.wav");
+
+    g_assert_true(shot_set_sound(shot, NULL));
+    g_assert_null(shot->sound);
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpstr(shot->sound, ==, "/audio/take2.wav");
+    shot_free(shot);
+}
+
+static void test_the_sound_is_separate_from_the_background_and_the_levels(void)
+{
+    Shot *shot = shot_on_twos(2);
+
+    shot_add_level(shot);
+    shot_set_background(shot, "/art/field.png");
+    shot_set_sound(shot, "/audio/take1.wav");
+    shot_set_level_locked(shot, 1, TRUE);
+    g_assert_true(shot_set_sound(shot, "/audio/take2.wav")); /* locked levels don't matter */
+    g_assert_cmpstr(shot->background, ==, "/art/field.png");
+
+    shot_set_sound(shot, NULL);
+    g_assert_cmpstr(shot->background, ==, "/art/field.png");
+    shot_set_background(shot, NULL);
+    g_assert_null(shot->sound);
+
+    /* Undone in order, each puts back its own. */
+    shot_undo(shot);
+    g_assert_cmpstr(shot->background, ==, "/art/field.png");
+    g_assert_null(shot->sound);
+    shot_undo(shot);
+    g_assert_cmpstr(shot->sound, ==, "/audio/take2.wav");
+    shot_free(shot);
+}
+
+static void test_a_sound_path_must_fit_on_a_line(void)
+{
+    Shot *shot = shot_new();
+
+    g_assert_false(shot_set_sound(shot, ""));
+    g_assert_false(shot_set_sound(shot, "a\nb.wav"));
+    g_assert_false(shot_set_sound(shot, "a\rb.wav"));
+    g_assert_null(shot->sound);
+    g_assert_false(shot_can_undo(shot));
+    shot_free(shot);
+}
+
+static void test_the_sound_column_sits_between_the_levels_and_the_camera(void)
+{
+    for (guint levels = 1; levels < 4; levels++) {
+        double edge = xsheet_column_x(0, levels);
+
+        g_assert_cmpfloat(edge, ==, xsheet_sound_column_x(levels));
+        g_assert_cmpfloat(xsheet_sound_column_x(levels) + XSHEET_SOUND_WIDTH, ==,
+                          xsheet_camera_column_x(levels));
+    }
+    /* A click there is on the row and on no level's column. */
+    Shot *shot = shot_on_twos(2);
+    double x = xsheet_sound_column_x(1) + XSHEET_SOUND_WIDTH / 2.0;
+    XSheetHit hit = xsheet_hit(shot, x, XSHEET_ROW_HEIGHT + 5);
+
+    g_assert_cmpint(hit.frame, ==, 1);
+    g_assert_cmpint(hit.level, ==, 0);
+    g_assert_false(hit.camera);
+    g_assert_true(hit.sound);
+    g_assert_cmpint(hit.part, ==, XSHEET_PART_ROW);
+    g_assert_false(xsheet_hit(shot, xsheet_sound_column_x(1) - 1, XSHEET_ROW_HEIGHT + 5).sound);
+    g_assert_false(xsheet_hit(shot, xsheet_camera_column_x(1), XSHEET_ROW_HEIGHT + 5).sound);
+    g_assert_true(xsheet_hit(shot, xsheet_camera_column_x(1), XSHEET_ROW_HEIGHT + 5).camera);
+    g_assert_false(xsheet_hit(shot, 5, XSHEET_ROW_HEIGHT + 5).sound);
+    shot_free(shot);
+}
+
+static void test_a_height_on_the_sheet_is_a_moment_in_the_shot(void)
+{
+    g_assert_cmpfloat(xsheet_time_at(0), ==, 0);
+    g_assert_cmpfloat(xsheet_time_at(-30), ==, 0);
+    /* Each row is a frame long, so row n begins n / 24 seconds in. */
+    g_assert_cmpfloat_with_epsilon(xsheet_time_at(XSHEET_ROW_HEIGHT), 1.0 / 24, 1e-12);
+    g_assert_cmpfloat_with_epsilon(xsheet_time_at(24 * XSHEET_ROW_HEIGHT), 1.0, 1e-12);
+    g_assert_cmpfloat_with_epsilon(xsheet_time_at(2.5 * XSHEET_ROW_HEIGHT), 2.5 / 24, 1e-12);
+    /* So the middle of a row is half a frame into it, in the sound column's slices too. */
+    for (guint frame = 0; frame < 5; frame++)
+        g_assert_cmpfloat_with_epsilon(
+            xsheet_time_at((frame + 0.5) * XSHEET_ROW_HEIGHT),
+            (frame * XSHEET_SOUND_SLICES + XSHEET_SOUND_SLICES / 2.0) / (24.0 * XSHEET_SOUND_SLICES),
+            1e-12);
+}
+
+static void test_a_hit_on_nothing_says_so(void)
+{
+    Shot *shot = shot_on_twos(2);
+    XSheetHit hit = xsheet_hit(shot, 5, xsheet_height(shot_frame_count(shot)) + 5);
+
+    g_assert_cmpint(hit.part, ==, XSHEET_PART_NONE);
+    g_assert_cmpint(hit.frame, ==, -1);
+    g_assert_cmpint(hit.level, ==, -1);
+    g_assert_cmpint(hit.drawing, ==, -1);
+    g_assert_false(hit.camera);
+    g_assert_false(hit.sound);
+    shot_free(shot);
+}
+
+static void test_the_sound_column_reads_the_frames_the_sound_falls_on(void)
+{
+    /* 24 samples a second, so a sample is a frame: loud on frames 3 and 4 only (from 1),
+     * which are 2/24 to 4/24 of a second in. */
+    guint8 wav[44 + 2 * 48] = { 0 };
+    gint16 loud = 20000;
+
+    memcpy(wav, "RIFF", 4);
+    wav[4] = 36 + 96;
+    memcpy(wav + 8, "WAVEfmt ", 8);
+    wav[16] = 16;
+    wav[20] = 1;
+    wav[22] = 1;
+    wav[24] = 24 * 8; /* 192 samples a second: eight to a frame */
+    wav[28] = 384 & 0xFF; /* two bytes a sample */
+    wav[29] = 384 >> 8;
+    wav[32] = 2;
+    wav[34] = 16;
+    memcpy(wav + 36, "data", 4);
+    wav[40] = 96;
+    for (guint i = 16; i < 32; i++)
+        memcpy(wav + 44 + 2 * i, &loud, 2);
+
+    Sound *sound = sound_from_data(wav, sizeof wav, NULL);
+
+    g_assert_nonnull(sound);
+    g_assert_cmpuint(sound_frame_count(sound, XSHEET_FRAMES_PER_SECOND), ==, 6);
+    for (guint frame = 0; frame < 6; frame++)
+        for (guint slice = 0; slice < XSHEET_SOUND_SLICES; slice++)
+            g_assert_cmpfloat(xsheet_sound_level(sound, 0, frame, slice), ==,
+                              frame == 2 || frame == 3 ? 1.0 : 0.0);
+    g_assert_cmpfloat(xsheet_sound_level(sound, 0, 6, 0), ==, 0);
+    sound_free(sound);
+}
+
+static void test_a_frame_can_be_labelled_beside_the_sound(void)
+{
+    Shot *shot = shot_on_twos(4); /* 8 frames */
+    guint64 saved = shot_edit_state(shot);
+
+    g_assert_cmpuint(shot->sound_labels->len, ==, 0);
+    g_assert_null(shot_sound_label_at(shot, 3));
+    g_assert_false(shot_set_sound_label(shot, 3, NULL)); /* nothing to take off */
+    g_assert_false(shot_can_undo(shot));
+
+    g_assert_true(shot_set_sound_label(shot, 5, "th"));
+    g_assert_true(shot_set_sound_label(shot, 2, "p"));
+    g_assert_cmpstr(shot_sound_label_at(shot, 2), ==, "p");
+    g_assert_cmpstr(shot_sound_label_at(shot, 5), ==, "th");
+    g_assert_null(shot_sound_label_at(shot, 3));
+    g_assert_cmpuint(shot->sound_labels->len, ==, 2);
+    /* In order of frame, whatever order they were left in. */
+    g_assert_cmpuint(g_array_index(shot->sound_labels, SoundLabel, 0).frame, ==, 2);
+    g_assert_cmpuint(g_array_index(shot->sound_labels, SoundLabel, 1).frame, ==, 5);
+    g_assert_cmpuint(shot_edit_state(shot), !=, saved);
+
+    /* The same again changes nothing; another replaces it. */
+    g_assert_false(shot_set_sound_label(shot, 2, "p"));
+    g_assert_true(shot_set_sound_label(shot, 2, " ee "));
+    g_assert_cmpstr(shot_sound_label_at(shot, 2), ==, "ee");
+    g_assert_false(shot_set_sound_label(shot, 2, "ee"));
+    g_assert_cmpuint(shot->sound_labels->len, ==, 2);
+
+    /* Taking it off, with nothing or with only spaces. */
+    g_assert_true(shot_set_sound_label(shot, 5, ""));
+    g_assert_null(shot_sound_label_at(shot, 5));
+    g_assert_false(shot_set_sound_label(shot, 5, "   "));
+    g_assert_true(shot_set_sound_label(shot, 2, NULL));
+    g_assert_cmpuint(shot->sound_labels->len, ==, 0);
+
+    /* Undone and redone, each putting the sheet on its frame. */
+    shot_select_frame(shot, 7);
+    g_assert_true(shot_undo(shot)); /* taking off the label on 2 */
+    g_assert_cmpstr(shot_sound_label_at(shot, 2), ==, "ee");
+    g_assert_cmpuint(shot->frame, ==, 2);
+    g_assert_true(shot_undo(shot)); /* taking off the label on 5 */
+    g_assert_cmpstr(shot_sound_label_at(shot, 5), ==, "th");
+    g_assert_cmpuint(shot->frame, ==, 5);
+    g_assert_true(shot_undo(shot)); /* p became ee */
+    g_assert_cmpstr(shot_sound_label_at(shot, 2), ==, "p");
+    g_assert_true(shot_undo(shot)); /* p */
+    g_assert_null(shot_sound_label_at(shot, 2));
+    g_assert_true(shot_undo(shot)); /* th */
+    g_assert_cmpuint(shot->sound_labels->len, ==, 0);
+    g_assert_false(shot_can_undo(shot));
+    g_assert_cmpuint(shot_edit_state(shot), ==, saved);
+    for (guint i = 0; i < 5; i++)
+        g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(shot->sound_labels->len, ==, 0);
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpstr(shot_sound_label_at(shot, 2), ==, "ee");
+    shot_free(shot);
+}
+
+static void test_what_makes_a_label(void)
+{
+    g_assert_true(shot_sound_label_valid("p"));
+    g_assert_true(shot_sound_label_valid("th"));
+    g_assert_true(shot_sound_label_valid("abcde"));
+    g_assert_true(shot_sound_label_valid("a b"));
+    g_assert_true(shot_sound_label_valid("\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9")); /* five characters, ten bytes */
+    g_assert_false(shot_sound_label_valid(NULL));
+    g_assert_false(shot_sound_label_valid(""));
+    g_assert_false(shot_sound_label_valid("abcdef"));
+    g_assert_false(shot_sound_label_valid(" p"));
+    g_assert_false(shot_sound_label_valid("p "));
+    g_assert_false(shot_sound_label_valid("a\tb"));
+    g_assert_false(shot_sound_label_valid("a\nb"));
+    g_assert_false(shot_sound_label_valid("a\rb"));
+    g_assert_false(shot_sound_label_valid("\xff\xfe"));
+
+    Shot *shot = shot_on_twos(2);
+
+    g_assert_false(shot_set_sound_label(shot, 0, "toolong"));
+    g_assert_false(shot_set_sound_label(shot, 0, "a\nb"));
+    g_assert_cmpuint(shot->sound_labels->len, ==, 0);
+    g_assert_false(shot_can_undo(shot));
+    shot_free(shot);
+}
+
+static void test_labels_go_on_rows_of_the_sheet_and_stay_with_them(void)
+{
+    Shot *shot = shot_on_twos(2); /* 4 frames */
+
+    g_assert_false(shot_set_sound_label(shot, 4, "p")); /* the blank row */
+    g_assert_false(shot_set_sound_label(shot, 40, "p"));
+
+    /* Not tied to a level's drawings: frames inserted or taken off don't move them, and
+     * a label left past the end is kept for if the sheet grows to it again. */
+    shot_set_sound_label(shot, 3, "p");
+    shot_select_frame(shot, 0);
+    shot_insert_frame(shot, 0);
+    g_assert_cmpstr(shot_sound_label_at(shot, 3), ==, "p");
+    shot_delete_frame(shot, 0);
+    shot_delete_frame(shot, 0);
+    shot_delete_frame(shot, 0);
+    g_assert_cmpuint(shot_frame_count(shot), ==, 2);
+    g_assert_cmpstr(shot_sound_label_at(shot, 3), ==, "p");
+    g_assert_cmpuint(shot->sound_labels->len, ==, 1);
+
+    /* Locked levels don't matter, and neither does there being no sound. */
+    shot_set_level_locked(shot, 0, TRUE);
+    g_assert_null(shot->sound);
+    g_assert_true(shot_set_sound_label(shot, 1, "m"));
+    shot_free(shot);
+}
+
+static void test_a_sound_placed_later_leaves_a_lead_in_on_the_sheet(void)
+{
+    /* The sound of the test above, but begun on frame 13 (row 12): loud on its frames 3 and
+     * 4, so on rows 14 and 15, with silence on every row before it. */
+    guint8 wav[44 + 2 * 48] = { 0 };
+    gint16 loud = 20000;
+
+    memcpy(wav, "RIFF", 4);
+    wav[4] = 36 + 96;
+    memcpy(wav + 8, "WAVEfmt ", 8);
+    wav[16] = 16;
+    wav[20] = 1;
+    wav[22] = 1;
+    wav[24] = 24 * 8;
+    wav[28] = 384 & 0xFF;
+    wav[29] = 384 >> 8;
+    wav[32] = 2;
+    wav[34] = 16;
+    memcpy(wav + 36, "data", 4);
+    wav[40] = 96;
+    for (guint i = 16; i < 32; i++)
+        memcpy(wav + 44 + 2 * i, &loud, 2);
+    Sound *sound = sound_from_data(wav, sizeof wav, NULL);
+
+    g_assert_nonnull(sound);
+    for (guint frame = 0; frame < 30; frame++)
+        for (guint slice = 0; slice < XSHEET_SOUND_SLICES; slice++)
+            g_assert_cmpfloat(xsheet_sound_level(sound, 12, frame, slice), ==,
+                              frame == 14 || frame == 15 ? 1.0 : 0.0);
+    /* Every slice is the sound's own, whichever frame it falls on, as the sound begins. */
+    g_assert_cmpfloat(xsheet_sound_level(sound, 12, 11, 3), ==, 0);
+    g_assert_cmpfloat(xsheet_sound_level(sound, 12, 12, 0), ==, 0);
+    g_assert_cmpfloat(xsheet_sound_level(sound, 12, 18, 0), ==, 0);
+    sound_free(sound);
+
+    g_assert_cmpfloat_with_epsilon(xsheet_sound_time_at(12, 12 * XSHEET_ROW_HEIGHT), 0.0, 1e-12);
+    g_assert_cmpfloat_with_epsilon(xsheet_sound_time_at(12, 14.5 * XSHEET_ROW_HEIGHT), 2.5 / 24, 1e-12);
+    g_assert_cmpfloat_with_epsilon(xsheet_sound_time_at(12, 6 * XSHEET_ROW_HEIGHT), -0.25, 1e-12);
+    g_assert_cmpfloat_with_epsilon(xsheet_sound_time_at(0, 6 * XSHEET_ROW_HEIGHT), 0.25, 1e-12);
+}
+
+static void test_a_sound_can_be_placed_on_a_later_frame_with_its_labels(void)
+{
+    Shot *shot = shot_on_twos(20); /* 40 frames */
+    guint64 saved;
+
+    g_assert_cmpuint(shot->sound_start, ==, 0);
+    g_assert_false(shot_set_sound_start(shot, 12)); /* no sound to move */
+    g_assert_false(shot_can_move_sound_to(shot, 12));
+    g_assert_false(shot_can_undo(shot));
+
+    shot_set_sound(shot, "/audio/take1.wav");
+    shot_set_sound_label(shot, 3, "p");
+    shot_set_sound_label(shot, 9, "th");
+    saved = shot_edit_state(shot);
+
+    g_assert_true(shot_can_move_sound_to(shot, 12));
+    g_assert_true(shot_set_sound_start(shot, 12));
+    g_assert_cmpuint(shot->sound_start, ==, 12);
+    g_assert_cmpstr(shot_sound_label_at(shot, 15), ==, "p");
+    g_assert_cmpstr(shot_sound_label_at(shot, 21), ==, "th");
+    g_assert_null(shot_sound_label_at(shot, 3));
+    g_assert_null(shot_sound_label_at(shot, 9));
+    g_assert_cmpuint(shot->sound_labels->len, ==, 2);
+    g_assert_cmpuint(g_array_index(shot->sound_labels, SoundLabel, 0).frame, ==, 15);
+    g_assert_cmpuint(shot_edit_state(shot), !=, saved);
+
+    /* Where it already is, or off the sheet, changes nothing. */
+    g_assert_false(shot_set_sound_start(shot, 12));
+    g_assert_false(shot_set_sound_start(shot, 40));
+    g_assert_false(shot_set_sound_start(shot, 400));
+
+    /* A label added later is where it was put, and moves with the sound after that. */
+    shot_set_sound_label(shot, 30, "m");
+    g_assert_true(shot_set_sound_start(shot, 10));
+    g_assert_cmpstr(shot_sound_label_at(shot, 13), ==, "p");
+    g_assert_cmpstr(shot_sound_label_at(shot, 19), ==, "th");
+    g_assert_cmpstr(shot_sound_label_at(shot, 28), ==, "m");
+
+    /* Undone, the sound and its labels go back together; redone, forward again. */
+    shot_select_frame(shot, 0);
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(shot->sound_start, ==, 12);
+    g_assert_cmpuint(shot->frame, ==, 12);
+    g_assert_cmpstr(shot_sound_label_at(shot, 15), ==, "p");
+    g_assert_cmpstr(shot_sound_label_at(shot, 30), ==, "m");
+    g_assert_true(shot_undo(shot)); /* the label on 30 */
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(shot->sound_start, ==, 0);
+    g_assert_cmpstr(shot_sound_label_at(shot, 3), ==, "p");
+    g_assert_cmpstr(shot_sound_label_at(shot, 9), ==, "th");
+    g_assert_cmpuint(shot_edit_state(shot), ==, saved);
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(shot->sound_start, ==, 12);
+    g_assert_cmpstr(shot_sound_label_at(shot, 15), ==, "p");
+    g_assert_true(shot_redo(shot));
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(shot->sound_start, ==, 10);
+    g_assert_cmpstr(shot_sound_label_at(shot, 28), ==, "m");
+    shot_free(shot);
+}
+
+static void test_a_sound_cannot_be_moved_so_far_that_a_label_leaves_the_sheet(void)
+{
+    Shot *shot = shot_on_twos(10);
+
+    shot_set_sound(shot, "/audio/take1.wav");
+    shot_set_sound_start(shot, 10);
+    shot_set_sound_label(shot, 2, "p"); /* in the lead-in, before the sound */
+    shot_set_sound_label(shot, 14, "th");
+
+    /* Moving the sound 2 frames earlier takes the first label to row 0, and no further. */
+    g_assert_true(shot_can_move_sound_to(shot, 8));
+    g_assert_false(shot_can_move_sound_to(shot, 7));
+    g_assert_false(shot_set_sound_start(shot, 7));
+    g_assert_false(shot_set_sound_start(shot, 0));
+    g_assert_cmpuint(shot->sound_start, ==, 10);
+    g_assert_cmpstr(shot_sound_label_at(shot, 2), ==, "p");
+    g_assert_cmpstr(shot_sound_label_at(shot, 14), ==, "th");
+    g_assert_true(shot_set_sound_start(shot, 8));
+    g_assert_cmpstr(shot_sound_label_at(shot, 0), ==, "p");
+    g_assert_cmpstr(shot_sound_label_at(shot, 12), ==, "th");
+
+    /* Later is always possible, to any row of the sheet. */
+    g_assert_true(shot_set_sound_start(shot, 19));
+    g_assert_cmpstr(shot_sound_label_at(shot, 11), ==, "p");
+    g_assert_cmpstr(shot_sound_label_at(shot, 23), ==, "th");
+    shot_free(shot);
+}
+
+static void test_taking_the_sound_away_puts_it_back_at_the_start_without_moving_labels(void)
+{
+    Shot *shot = shot_on_twos(20);
+
+    shot_set_sound(shot, "/audio/take1.wav");
+    shot_set_sound_start(shot, 12);
+    shot_set_sound_label(shot, 15, "p");
+
+    /* Another recording keeps the place. */
+    g_assert_true(shot_set_sound(shot, "/audio/take2.wav"));
+    g_assert_cmpuint(shot->sound_start, ==, 12);
+    g_assert_cmpstr(shot_sound_label_at(shot, 15), ==, "p");
+
+    g_assert_true(shot_set_sound(shot, NULL));
+    g_assert_cmpuint(shot->sound_start, ==, 0);
+    g_assert_cmpstr(shot_sound_label_at(shot, 15), ==, "p");
+    g_assert_false(shot_set_sound_start(shot, 4)); /* nothing to move */
+
+    g_assert_true(shot_set_sound(shot, "/audio/take3.wav"));
+    g_assert_cmpuint(shot->sound_start, ==, 0);
+
+    g_assert_true(shot_undo(shot));
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpstr(shot->sound, ==, "/audio/take2.wav");
+    g_assert_cmpuint(shot->sound_start, ==, 12);
+    g_assert_true(shot_undo(shot));
+    g_assert_true(shot_undo(shot)); /* the label */
+    g_assert_cmpstr(shot->sound, ==, "/audio/take1.wav");
+    g_assert_cmpuint(shot->sound_start, ==, 12);
+    g_assert_true(shot_redo(shot));
+    g_assert_true(shot_redo(shot));
+    g_assert_true(shot_redo(shot));
+    g_assert_null(shot->sound);
+    g_assert_cmpuint(shot->sound_start, ==, 0);
+    shot_free(shot);
+}
+
+static void test_the_mute_switch_is_under_the_sound_header(void)
+{
+    for (guint levels = 1; levels < 4; levels++) {
+        XSheetRect rect = xsheet_header_mute_rect(levels);
+
+        /* Inside the sound column, below its name and inside the header. */
+        g_assert_cmpfloat(rect.x, >=, xsheet_sound_column_x(levels));
+        g_assert_cmpfloat(rect.x + rect.width, <=, xsheet_camera_column_x(levels));
+        g_assert_cmpfloat(rect.y, >=, XSHEET_HEADER_LABEL_HEIGHT);
+        g_assert_cmpfloat(rect.y + rect.height, <=, XSHEET_HEADER_HEIGHT);
+
+        for (guint selected = 0; selected < levels; selected++) {
+            XSheetHeaderHit hit = xsheet_header_hit(levels, selected, rect.x + rect.width / 2,
+                                                    rect.y + rect.height / 2);
+
+            g_assert_true(hit.mute);
+            g_assert_cmpint(hit.level, ==, -1); /* no level's column */
+            g_assert_false(hit.eye);
+            g_assert_false(hit.lock);
+
+            /* The name above it is not the switch, nor are the columns either side. */
+            g_assert_false(xsheet_header_hit(levels, selected, rect.x + 2, 5).mute);
+            g_assert_false(xsheet_header_hit(levels, selected, rect.x - 3, rect.y + 2).mute);
+            g_assert_false(xsheet_header_hit(levels, selected, rect.x + rect.width + 1,
+                                             rect.y + 2).mute);
+            g_assert_false(xsheet_header_hit(levels, selected, rect.x + 2,
+                                             XSHEET_HEADER_HEIGHT + 1).mute);
+            for (guint level = 0; level < levels; level++) {
+                XSheetRect eye = xsheet_header_eye_rect(selected, level);
+
+                g_assert_false(xsheet_header_hit(levels, selected, eye.x + 1, eye.y + 1).mute);
+            }
+        }
+    }
+}
+
 static void test_a_click_in_the_camera_column_is_on_its_row_and_the_selected_level(void)
 {
     Shot *shot = shot_new();
@@ -5013,6 +5493,22 @@ int main(int argc, char **argv)
     g_test_add_func("/background/not-a-level-edit", test_a_background_is_not_tied_to_a_level);
     g_test_add_func("/background/path", test_a_background_path_must_fit_on_a_line);
     g_test_add_func("/background/render", test_the_background_lies_under_every_level_and_fits_the_paper);
+
+    g_test_add_func("/sound/undo", test_a_shot_starts_with_no_sound_and_setting_it_can_be_undone);
+    g_test_add_func("/sound/not-another-edit", test_the_sound_is_separate_from_the_background_and_the_levels);
+    g_test_add_func("/sound/path", test_a_sound_path_must_fit_on_a_line);
+    g_test_add_func("/sound/xsheet-column", test_the_sound_column_sits_between_the_levels_and_the_camera);
+    g_test_add_func("/sound/mute-switch", test_the_mute_switch_is_under_the_sound_header);
+    g_test_add_func("/sound/label", test_a_frame_can_be_labelled_beside_the_sound);
+    g_test_add_func("/sound/label-valid", test_what_makes_a_label);
+    g_test_add_func("/sound/label-rows", test_labels_go_on_rows_of_the_sheet_and_stay_with_them);
+    g_test_add_func("/sound/start-xsheet", test_a_sound_placed_later_leaves_a_lead_in_on_the_sheet);
+    g_test_add_func("/sound/start", test_a_sound_can_be_placed_on_a_later_frame_with_its_labels);
+    g_test_add_func("/sound/start-limit", test_a_sound_cannot_be_moved_so_far_that_a_label_leaves_the_sheet);
+    g_test_add_func("/sound/start-removed", test_taking_the_sound_away_puts_it_back_at_the_start_without_moving_labels);
+    g_test_add_func("/sound/xsheet-time", test_a_height_on_the_sheet_is_a_moment_in_the_shot);
+    g_test_add_func("/sound/xsheet-nothing", test_a_hit_on_nothing_says_so);
+    g_test_add_func("/sound/xsheet-levels", test_the_sound_column_reads_the_frames_the_sound_falls_on);
 
     g_test_add_func("/hidden/undo", test_hiding_a_level_can_be_undone);
     g_test_add_func("/hidden/keeps-content", test_a_hidden_level_keeps_its_drawings_and_column);

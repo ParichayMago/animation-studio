@@ -140,7 +140,7 @@ static void test_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 11\n"
+                    "animation-studio-shot 14\n"
                     "levels 1\n"
                     "level 1 drawings 2\n"
                     "drawing 1 strokes 1\n"
@@ -337,7 +337,7 @@ static void test_levels_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 11\n"
+                    "animation-studio-shot 14\n"
                     "levels 2\n"
                     "level 1 drawings 1\n"
                     "drawing 1 strokes 1\n"
@@ -426,13 +426,319 @@ static void test_rejects_bad_levels(void)
                    "Line 11");
 }
 
+static void test_the_sound_is_remembered(void)
+{
+    Shot *shot = make_ball_shot();
+
+    shot_set_background(shot, "field.png");
+    shot_set_sound(shot, "dialogue/take 3.wav");
+    char *text = shot_to_text(shot);
+    g_assert_true(g_str_has_prefix(text, "animation-studio-shot 14\nbackground field.png\n"
+                                         "sound dialogue/take 3.wav\nlevels 1\n"));
+    Shot *copy = shot_from_text(text, NULL);
+    g_assert_nonnull(copy);
+    g_assert_cmpstr(copy->sound, ==, "dialogue/take 3.wav");
+    g_assert_cmpstr(copy->background, ==, "field.png");
+    g_assert_false(shot_can_undo(copy));
+    shot_free(copy);
+    g_free(text);
+
+    /* With the camera as well, the sound comes before it. */
+    shot_set_camera(shot, 0, (Camera){ 0, 0, 800 });
+    text = shot_to_text(shot);
+    g_assert_nonnull(strstr(text, "sound dialogue/take 3.wav\ncameras 1\n"));
+    copy = shot_from_text(text, NULL);
+    g_assert_nonnull(copy);
+    g_assert_cmpstr(copy->sound, ==, "dialogue/take 3.wav");
+    g_assert_cmpuint(copy->camera_keys->len, ==, 1);
+    shot_free(copy);
+    g_free(text);
+
+    shot_set_sound(shot, NULL);
+    text = shot_to_text(shot);
+    g_assert_null(strstr(text, "sound"));
+    copy = shot_from_text(text, NULL);
+    g_assert_null(copy->sound);
+    shot_free(copy);
+    g_free(text);
+    shot_free(shot);
+}
+
+static void test_a_sound_after_crlf_and_older_formats(void)
+{
+    Shot *shot = shot_from_text("animation-studio-shot 13\r\nsound a.wav\r\nlevels 1\r\n"
+                                "level 1 drawings 1\r\ndrawing 1 strokes 0\r\nframes 1\r\n1\r\n",
+                                NULL);
+    g_assert_nonnull(shot);
+    g_assert_cmpstr(shot->sound, ==, "a.wav");
+    shot_free(shot);
+
+    /* Formats before 12 had no sound line, so one there is not a sound. */
+    expect_invalid("animation-studio-shot 11\nsound a.wav\nlevels 1\n", "Line 2");
+    shot = shot_from_text("animation-studio-shot 11\nlevels 1\nlevel 1 drawings 1\n"
+                          "drawing 1 strokes 0\nframes 1\n1\n", NULL);
+    g_assert_nonnull(shot);
+    g_assert_null(shot->sound);
+    shot_free(shot);
+}
+
+static void test_rejects_a_bad_sound_line(void)
+{
+    expect_invalid("animation-studio-shot 13\nsound \nlevels 1\n", "Line 2");
+    expect_invalid("animation-studio-shot 13\nsound\nlevels 1\n", "Line 2");
+    expect_invalid("animation-studio-shot 13\nsound a.wav\nsound b.wav\nlevels 1\n", "Line 3");
+    /* It comes after the background, not before it. */
+    expect_invalid("animation-studio-shot 13\nsound a.wav\nbackground b.png\nlevels 1\n", "Line 3");
+}
+
+static void test_a_sound_inside_the_files_folder_is_saved_relative(void)
+{
+    GError *error = NULL;
+    char *dir = g_dir_make_tmp("shot-test-XXXXXX", &error);
+    g_assert_no_error(error);
+    char *path = g_build_filename(dir, "ball" SHOT_FILE_EXTENSION, NULL);
+    char *inside = g_build_filename(dir, "audio", "take.wav", NULL);
+    Shot *shot = shot_new();
+
+    shot_set_sound(shot, inside);
+    g_assert_true(shot_save(shot, path, &error));
+    g_assert_no_error(error);
+
+    char *text = NULL;
+    g_assert_true(g_file_get_contents(path, &text, NULL, &error));
+    g_assert_nonnull(strstr(text, "\nsound audio/take.wav\n"));
+    g_assert_null(strstr(text, dir));
+    g_free(text);
+    g_assert_cmpstr(shot->sound, ==, inside);
+
+    Shot *loaded = shot_load(path, &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(loaded->sound, ==, inside);
+    shot_free(loaded);
+
+    shot_set_sound(shot, "/somewhere/else/take.wav");
+    g_assert_true(shot_save(shot, path, &error));
+    loaded = shot_load(path, &error);
+    g_assert_cmpstr(loaded->sound, ==, "/somewhere/else/take.wav");
+    shot_free(loaded);
+
+    g_remove(path);
+    g_rmdir(dir);
+    g_free(inside);
+    g_free(path);
+    g_free(dir);
+    shot_free(shot);
+}
+
+static void test_sound_labels_are_remembered(void)
+{
+    Shot *shot = make_ball_shot();
+
+    shot_set_sound_label(shot, 6, "th");
+    shot_set_sound_label(shot, 2, "p");
+    shot_set_sound(shot, "take.wav");
+    shot_set_camera(shot, 0, (Camera){ 0, 0, 800 });
+    char *text = shot_to_text(shot);
+
+    g_assert_nonnull(strstr(text, "\nsound take.wav\nlabels 2\nlabel 3 p\nlabel 7 th\ncameras 1\n"));
+    Shot *copy = shot_from_text(text, NULL);
+    g_assert_nonnull(copy);
+    g_assert_cmpuint(copy->sound_labels->len, ==, 2);
+    g_assert_cmpstr(shot_sound_label_at(copy, 2), ==, "p");
+    g_assert_cmpstr(shot_sound_label_at(copy, 6), ==, "th");
+    g_assert_cmpuint(copy->camera_keys->len, ==, 1);
+    g_assert_false(shot_can_undo(copy));
+    char *again = shot_to_text(copy);
+    g_assert_cmpstr(again, ==, text);
+    g_free(again);
+    shot_free(copy);
+    g_free(text);
+
+    /* Labels stay when the sound is taken away, and a label a space and a letter long is
+     * kept as it is. */
+    shot_set_sound(shot, NULL);
+    shot_set_sound_label(shot, 2, "a b");
+    text = shot_to_text(shot);
+    g_assert_null(strstr(text, "sound"));
+    copy = shot_from_text(text, NULL);
+    g_assert_nonnull(copy);
+    g_assert_cmpstr(shot_sound_label_at(copy, 2), ==, "a b");
+    shot_free(copy);
+    g_free(text);
+
+    /* A label past the end of the sheet is saved, too. */
+    shot_set_sound_label(shot, 2, NULL);
+    shot_set_sound_label(shot, 6, NULL);
+    shot_set_sound_label(shot, 8, "p");
+    text = shot_to_text(shot);
+    g_assert_nonnull(strstr(text, "labels 1\nlabel 9 p\n"));
+    g_free(text);
+    shot_free(shot);
+}
+
+static void test_labels_in_older_formats_and_after_crlf(void)
+{
+    const char *tail = "levels 1\r\nlevel 1 drawings 1\r\ndrawing 1 strokes 0\r\nframes 3\r\n1\r\n1\r\n1\r\n";
+    GError *error = NULL;
+    char *text = g_strconcat("animation-studio-shot 13\r\nlabels 1\r\nlabel 2 p\r\n", tail, NULL);
+    Shot *shot = shot_from_text(text, &error);
+
+    g_assert_no_error(error);
+    g_assert_cmpstr(shot_sound_label_at(shot, 1), ==, "p");
+    shot_free(shot);
+    g_free(text);
+
+    /* Format 12 had no labels, so a labels line there is in the wrong place. */
+    text = g_strconcat("animation-studio-shot 12\nlabels 1\nlabel 2 p\n", tail, NULL);
+    expect_invalid(text, "Line 2");
+    g_free(text);
+    text = g_strconcat("animation-studio-shot 12\nsound a.wav\n", tail, NULL);
+    shot = shot_from_text(text, &error);
+    g_assert_no_error(error);
+    g_assert_cmpuint(shot->sound_labels->len, ==, 0);
+    g_assert_cmpstr(shot->sound, ==, "a.wav");
+    shot_free(shot);
+    g_free(text);
+}
+
+static void test_rejects_bad_sound_labels(void)
+{
+    const char *tail = "levels 1\nlevel 1 drawings 1\ndrawing 1 strokes 0\nframes 3\n1\n1\n1\n";
+    const char *bad[] = {
+        "labels 0\n",
+        "labels\n",
+        "labels -1\nlabel 1 p\n",
+        "labels 1\n",                           /* the label line isn't there */
+        "labels 2\nlabel 1 p\n",                /* the second isn't */
+        "labels 1\nlabel 0 p\n",                /* frames count from 1 */
+        "labels 1\nlabel p\n",
+        "labels 1\nlabel 1\n",
+        "labels 1\nlabel 1 \n",
+        "labels 1\nlabel 1  p\n",               /* space at the start */
+        "labels 1\nlabel 1 p \n",               /* and at the end */
+        "labels 1\nlabel 1 toolong\n",
+        "labels 1\nlabel 1p p\n",
+        "labels 1\nlabel 1 p\nlabel 2 th\n",   /* one more than promised */
+        "labels 2\nlabel 2 p\nlabel 2 th\n",   /* not after the one before */
+        "labels 2\nlabel 3 p\nlabel 2 th\n",
+        "labels 1\nlabel 1 p\nlabels 1\nlabel 2 p\n",
+        "cameras 1\ncamera 1 0.00 0.00 800.00\nlabels 1\nlabel 1 p\n", /* before the camera */
+    };
+
+    for (guint i = 0; i < G_N_ELEMENTS(bad); i++) {
+        char *text = g_strconcat("animation-studio-shot 13\n", bad[i], tail, NULL);
+        GError *error = NULL;
+        Shot *shot = shot_from_text(text, &error);
+
+        if (shot != NULL)
+            g_test_message("accepted: %s", bad[i]);
+        g_assert_null(shot);
+        g_assert_error(error, SHOT_FILE_ERROR, SHOT_FILE_ERROR_INVALID);
+        g_error_free(error);
+        g_free(text);
+    }
+}
+
+static void test_where_the_sound_starts_is_remembered(void)
+{
+    Shot *shot = make_ball_shot(); /* ten frames */
+
+    shot_set_sound(shot, "take.wav");
+    shot_set_sound_label(shot, 1, "p");
+    shot_set_sound_start(shot, 4);
+    char *text = shot_to_text(shot);
+
+    g_assert_nonnull(strstr(text, "\nsound take.wav\nsound-start 5\nlabels 1\nlabel 6 p\n"));
+    Shot *copy = shot_from_text(text, NULL);
+    g_assert_nonnull(copy);
+    g_assert_cmpuint(copy->sound_start, ==, 4);
+    g_assert_cmpstr(shot_sound_label_at(copy, 5), ==, "p");
+    g_assert_false(shot_can_undo(copy));
+    char *again = shot_to_text(copy);
+    g_assert_cmpstr(again, ==, text);
+    g_free(again);
+
+    /* Moved on after opening, the label goes with it. */
+    g_assert_true(shot_set_sound_start(copy, 7));
+    g_assert_cmpstr(shot_sound_label_at(copy, 8), ==, "p");
+    shot_free(copy);
+    g_free(text);
+
+    /* On the first frame there is no line, and without a sound there is none either. */
+    shot_set_sound_start(shot, 0);
+    text = shot_to_text(shot);
+    g_assert_null(strstr(text, "sound-start"));
+    g_free(text);
+    shot_set_sound_start(shot, 3);
+    shot_set_sound(shot, NULL);
+    text = shot_to_text(shot);
+    g_assert_null(strstr(text, "sound"));
+    copy = shot_from_text(text, NULL);
+    g_assert_cmpuint(copy->sound_start, ==, 0);
+    shot_free(copy);
+    g_free(text);
+    shot_free(shot);
+}
+
+static void test_a_sound_start_line_is_read_where_it_belongs(void)
+{
+    const char *tail = "levels 1\nlevel 1 drawings 1\ndrawing 1 strokes 0\nframes 3\n1\n1\n1\n";
+    GError *error = NULL;
+    char *text = g_strconcat("animation-studio-shot 14\r\nsound a.wav\r\nsound-start 2\r\n",
+                             "labels 1\r\nlabel 2 p\r\n", tail, NULL);
+    Shot *shot = shot_from_text(text, &error);
+
+    g_assert_no_error(error);
+    g_assert_cmpuint(shot->sound_start, ==, 1);
+    g_assert_cmpstr(shot_sound_label_at(shot, 1), ==, "p"); /* where the file puts it */
+    shot_free(shot);
+    g_free(text);
+
+    /* Format 13 files have no such line, and begin on the first frame. */
+    text = g_strconcat("animation-studio-shot 13\nsound a.wav\nsound-start 2\n", tail, NULL);
+    expect_invalid(text, "Line 3");
+    g_free(text);
+    text = g_strconcat("animation-studio-shot 13\nsound a.wav\n", tail, NULL);
+    shot = shot_from_text(text, &error);
+    g_assert_no_error(error);
+    g_assert_cmpuint(shot->sound_start, ==, 0);
+    shot_free(shot);
+    g_free(text);
+
+    const char *bad[] = {
+        "sound a.wav\nsound-start 1\n",     /* the first frame is what it is without the line */
+        "sound a.wav\nsound-start 0\n",
+        "sound a.wav\nsound-start\n",
+        "sound a.wav\nsound-start \n",
+        "sound a.wav\nsound-start x\n",
+        "sound a.wav\nsound-start -3\n",
+        "sound a.wav\nsound-start 3 4\n",
+        "sound a.wav\nsound-start 3\nsound-start 4\n",
+        "sound-start 3\n",                   /* no sound for it to belong to */
+        "sound-start 3\nsound a.wav\n",
+        "labels 1\nlabel 1 p\nsound a.wav\nsound-start 3\n",
+    };
+
+    for (guint i = 0; i < G_N_ELEMENTS(bad); i++) {
+        text = g_strconcat("animation-studio-shot 14\n", bad[i], tail, NULL);
+        shot = shot_from_text(text, &error);
+        if (shot != NULL)
+            g_test_message("accepted: %s", bad[i]);
+        g_assert_null(shot);
+        g_assert_error(error, SHOT_FILE_ERROR, SHOT_FILE_ERROR_INVALID);
+        g_error_free(error);
+        error = NULL;
+        g_free(text);
+    }
+}
+
 static void test_the_background_is_remembered(void)
 {
     Shot *shot = shot_new();
 
     shot_set_background(shot, "pictures/field one.png");
     char *text = shot_to_text(shot);
-    g_assert_true(g_str_has_prefix(text, "animation-studio-shot 11\nbackground pictures/field one.png\nlevels 1\n"));
+    g_assert_true(g_str_has_prefix(text, "animation-studio-shot 14\nbackground pictures/field one.png\nlevels 1\n"));
 
     GError *error = NULL;
     Shot *copy = shot_from_text(text, &error);
@@ -737,7 +1043,7 @@ static void test_rejects_bad_frames(void)
 static void test_rejects_newer_version(void)
 {
     GError *error = NULL;
-    Shot *shot = shot_from_text("animation-studio-shot 12\ndrawings 1\n", &error);
+    Shot *shot = shot_from_text("animation-studio-shot 15\ndrawings 1\n", &error);
 
     g_assert_null(shot);
     g_assert_error(error, SHOT_FILE_ERROR, SHOT_FILE_ERROR_NEWER_VERSION);
@@ -799,7 +1105,7 @@ static void test_fills_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 11\n"
+                    "animation-studio-shot 14\n"
                     "levels 1\n"
                     "level 1 drawings 1\n"
                     "drawing 1 strokes 0\n"
@@ -1077,7 +1383,7 @@ static void test_the_camera_is_remembered(void)
     shot_set_background(shot, "field.png");
     text = shot_to_text(shot);
     g_assert_true(g_str_has_prefix(text,
-                                   "animation-studio-shot 11\nbackground field.png\ncameras 2\n"
+                                   "animation-studio-shot 14\nbackground field.png\ncameras 2\n"
                                    "camera 1 0.00 0.00 1600.00\ncamera 26 600.00 400.00 400.00\n"
                                    "levels 1\n"));
 
@@ -1357,6 +1663,15 @@ int main(int argc, char **argv)
     g_test_add_func("/shot-file/levels-from-format-three", test_a_shot_with_one_level_in_format_three_opens_as_one_level);
     g_test_add_func("/shot-file/levels-column-lengths", test_levels_columns_may_differ_in_length);
     g_test_add_func("/shot-file/bad-levels", test_rejects_bad_levels);
+    g_test_add_func("/shot-file/labels", test_sound_labels_are_remembered);
+    g_test_add_func("/shot-file/labels-formats", test_labels_in_older_formats_and_after_crlf);
+    g_test_add_func("/shot-file/bad-labels", test_rejects_bad_sound_labels);
+    g_test_add_func("/shot-file/sound-start", test_where_the_sound_starts_is_remembered);
+    g_test_add_func("/shot-file/sound-start-line", test_a_sound_start_line_is_read_where_it_belongs);
+    g_test_add_func("/shot-file/sound", test_the_sound_is_remembered);
+    g_test_add_func("/shot-file/sound-formats", test_a_sound_after_crlf_and_older_formats);
+    g_test_add_func("/shot-file/bad-sound", test_rejects_a_bad_sound_line);
+    g_test_add_func("/shot-file/sound-relative", test_a_sound_inside_the_files_folder_is_saved_relative);
     g_test_add_func("/shot-file/background", test_the_background_is_remembered);
     g_test_add_func("/shot-file/background-formats", test_a_background_after_crlf_and_older_formats);
     g_test_add_func("/shot-file/bad-background", test_rejects_a_bad_background_line);

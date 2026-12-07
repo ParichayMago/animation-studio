@@ -53,7 +53,27 @@ guint xsheet_frame_in_range(gint64 elapsed_us, guint first, guint last)
 int xsheet_width(guint levels)
 {
     return XSHEET_FRAME_WIDTH + (int)levels * XSHEET_COLUMN_WIDTH + XSHEET_SELECTED_EXTRA +
-           XSHEET_CAMERA_WIDTH;
+           XSHEET_SOUND_WIDTH + XSHEET_CAMERA_WIDTH;
+}
+
+double xsheet_sound_column_x(guint levels)
+{
+    return xsheet_camera_column_x(levels) - XSHEET_SOUND_WIDTH;
+}
+
+double xsheet_sound_level(const Sound *sound, guint start, guint frame, guint slice)
+{
+    /* Whole numbers of slices until the division, so the slice that ends where the
+     * sound begins ends at exactly 0. */
+    gint64 n = ((gint64)frame - (gint64)start) * XSHEET_SOUND_SLICES + slice;
+    double per_second = XSHEET_FRAMES_PER_SECOND * XSHEET_SOUND_SLICES;
+
+    return sound_level(sound, (double)n / per_second, (double)(n + 1) / per_second);
+}
+
+double xsheet_sound_time_at(guint start, double y)
+{
+    return xsheet_time_at(y) - (double)start / XSHEET_FRAMES_PER_SECOND;
 }
 
 double xsheet_camera_column_x(guint levels)
@@ -79,6 +99,11 @@ int xsheet_level_at(guint levels, guint selected, double x)
             x < xsheet_column_x(selected, level) + xsheet_column_width(selected, level))
             return (int)level;
     return -1;
+}
+
+double xsheet_time_at(double y)
+{
+    return y > 0 ? y / XSHEET_ROW_HEIGHT / XSHEET_FRAMES_PER_SECOND : 0;
 }
 
 int xsheet_height(guint frames)
@@ -135,12 +160,21 @@ XSheetRect xsheet_header_lock_rect(guint selected, guint level)
     return rect;
 }
 
+XSheetRect xsheet_header_mute_rect(guint levels)
+{
+    XSheetRect rect = { xsheet_sound_column_x(levels) + XSHEET_ICON_GAP + 1,
+                        XSHEET_HEADER_LABEL_HEIGHT + 2, XSHEET_SOUND_WIDTH - 2 * XSHEET_ICON_GAP - 3,
+                        XSHEET_HEADER_HEIGHT - XSHEET_HEADER_LABEL_HEIGHT - 4 };
+    return rect;
+}
+
 XSheetHeaderHit xsheet_header_hit(guint levels, guint selected, double x, double y)
 {
-    XSheetHeaderHit hit = { xsheet_level_at(levels, selected, x), FALSE, FALSE };
+    XSheetHeaderHit hit = { xsheet_level_at(levels, selected, x), FALSE, FALSE, FALSE };
 
     if (y < 0 || y >= XSHEET_HEADER_HEIGHT)
         hit.level = -1;
+    hit.mute = rect_contains(xsheet_header_mute_rect(levels), x, y);
     if (hit.level >= 0) {
         hit.eye = rect_contains(xsheet_header_eye_rect(selected, (guint)hit.level), x, y);
         hit.lock = rect_contains(xsheet_header_lock_rect(selected, (guint)hit.level), x, y);
@@ -150,7 +184,7 @@ XSheetHeaderHit xsheet_header_hit(guint levels, guint selected, double x, double
 
 XSheetHit xsheet_hit(const Shot *shot, double x, double y)
 {
-    XSheetHit hit = { XSHEET_PART_NONE, -1, -1, -1, FALSE };
+    XSheetHit hit = { .part = XSHEET_PART_NONE, .frame = -1, .level = -1, .drawing = -1 };
     int frame = xsheet_frame_at(xsheet_frame_count(shot), y);
 
     if (frame < 0)
@@ -159,6 +193,7 @@ XSheetHit xsheet_hit(const Shot *shot, double x, double y)
 
     hit.frame = frame;
     hit.camera = x >= xsheet_camera_column_x(shot_level_count(shot));
+    hit.sound = x >= xsheet_sound_column_x(shot_level_count(shot)) && !hit.camera;
     hit.level = level >= 0 ? level : (int)shot->level;
     hit.drawing = xsheet_level_drawing_at_frame(shot, (guint)hit.level, (guint)frame);
     hit.part = XSHEET_PART_ROW;

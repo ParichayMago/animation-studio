@@ -60,6 +60,15 @@ typedef struct {
     gboolean passing;
 } CameraKey;
 
+/* A short label ("p", "th", "ee") left on a frame of the sheet beside the sound, to mark
+ * where a sound or a mouth shape falls. */
+#define SOUND_LABEL_MAX_CHARS 5
+
+typedef struct {
+    guint frame; /* a row of the sheet, from 0 */
+    char *text;  /* owned; passes shot_sound_label_valid */
+} SoundLabel;
+
 /* The colour pencil lines were drawn in before there was a choice, and still are
  * unless the stroke says otherwise. */
 #define PENCIL_RGB 0x3d3d45
@@ -125,6 +134,22 @@ typedef struct {
      * of a PNG file, or NULL for none. Owned. The shot only remembers the path;
      * it never reads the file. */
     char *background;
+
+    /* The recording the shot is timed to: the path of a WAV file, or NULL for none.
+     * Owned. The shot only remembers the path; it never reads the file. The sound
+     * starts on the first frame of the sheet. */
+    char *sound;
+    /* The row of the sheet the sound begins on, from 0: the first frames of the sheet
+     * can be a lead-in before the recording. 0 whenever there is no sound. */
+    guint sound_start;
+
+    /* The labels left on frames beside the sound, in order of frame, one at most to a
+     * frame. Like the camera's positions they are rows of the sheet, since the sound
+     * doesn't move when frames are inserted or deleted in a level, and a label on a
+     * row past the end of the sheet (shot_frame_count), left there when frames were
+     * taken off, is kept and saved but not shown. They are kept whether or not the
+     * shot has a sound. Edits to them can be undone, and they are saved with the shot. */
+    GArray *sound_labels; /* of SoundLabel */
 
     /* The frames the camera has a position set on, in order of frame, one at
      * most to a frame. The camera sees the whole paper while there are none, holds
@@ -208,6 +233,44 @@ Level *shot_add_level(Shot *shot);
  * undone. Returns FALSE, doing nothing, if it already is, or if path is empty or
  * has a line break in it, which a shot file can't hold. */
 gboolean shot_set_background(Shot *shot, const char *path);
+
+/* Makes the recording at path the shot's sound, or with NULL takes it away. Can be
+ * undone, and works whether or not any level is locked. Returns FALSE, doing
+ * nothing, if it already is, or if path is empty or has a line break in it, which
+ * a shot file can't hold. */
+gboolean shot_set_sound(Shot *shot, const char *path);
+
+/* Moves the sound to begin on frame, a row of the sheet, and every label left beside
+ * the sound moves along with it, by the same number of frames, so they keep their place
+ * against the recording. Can be undone, which puts the sheet on frame. Works whether or
+ * not any level is locked. Returns FALSE, doing nothing, if there is no sound, frame isn't
+ * a row of the sheet (past shot_frame_count) or is where the sound begins already, or a
+ * label would be moved to before the first row (see shot_can_move_sound_to).
+ *
+ * Taking the sound away (shot_set_sound with NULL) puts it back at the first row, as
+ * a sound set from nothing starts there; replacing it with another keeps the place. Neither
+ * moves any label. */
+gboolean shot_set_sound_start(Shot *shot, guint frame);
+
+/* Whether shot_set_sound_start would move the sound to frame, apart from the sound
+ * being there already: there is a sound, frame is a row of the sheet, and no label
+ * would be moved off the first row. */
+gboolean shot_can_move_sound_to(const Shot *shot, guint frame);
+
+/* Whether text can be a label: not empty, at most SOUND_LABEL_MAX_CHARS characters of
+ * valid UTF-8, no control characters, and no space at either end. */
+gboolean shot_sound_label_valid(const char *text);
+
+/* The label on frame, or NULL if there is none. */
+const char *shot_sound_label_at(const Shot *shot, guint frame);
+
+/* Leaves the label text on frame, replacing the one there, or with NULL or text with
+ * nothing but spaces in it takes the label off. Space at either end of text is
+ * dropped. Can be undone, which puts the sheet on frame, and works whether or not any
+ * level is locked. Returns FALSE, doing nothing, if frame isn't a row of the sheet,
+ * the text (after dropping the space) isn't a valid label, or the frame already has
+ * just that label (or none, when taking one off). */
+gboolean shot_set_sound_label(Shot *shot, guint frame, const char *text);
 
 /* Where the camera is on frame: the position set on it, if there is one, and
  * otherwise as described for camera_keys, using only the positions that are on rows

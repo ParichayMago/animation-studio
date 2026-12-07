@@ -5,7 +5,7 @@
 #include <string.h>
 
 #define MAGIC "animation-studio-shot"
-#define VERSION 11
+#define VERSION 14
 
 /* Shots of format 2 gave every drawing a single run of frames, up to this long. */
 #define V2_MAX_HOLD 99
@@ -18,11 +18,11 @@ static void append_number(GString *out, double value)
     g_string_append(out, g_ascii_formatd(buf, sizeof buf, "%.2f", value));
 }
 
-/* The background as the file says it: relative to dir, the folder the file is
- * in, when it is inside it, so the folder can be moved or shared. */
-static const char *background_in_file(const Shot *shot, const char *dir)
+/* A picture's or recording's path as the file says it: relative to dir, the
+ * folder the file is in, when it is inside it, so the folder can be moved or
+ * shared. */
+static const char *path_in_file(const char *path, const char *dir)
 {
-    const char *path = shot->background;
     gsize length = dir != NULL ? strlen(dir) : 0;
 
     if (length > 0 && g_path_is_absolute(path) && strncmp(path, dir, length) == 0 &&
@@ -37,7 +37,18 @@ static char *shot_text(const Shot *shot, const char *dir)
 
     g_string_append_printf(out, MAGIC " %d\n", VERSION);
     if (shot->background != NULL)
-        g_string_append_printf(out, "background %s\n", background_in_file(shot, dir));
+        g_string_append_printf(out, "background %s\n", path_in_file(shot->background, dir));
+    if (shot->sound != NULL)
+        g_string_append_printf(out, "sound %s\n", path_in_file(shot->sound, dir));
+    if (shot->sound != NULL && shot->sound_start > 0)
+        g_string_append_printf(out, "sound-start %u\n", shot->sound_start + 1);
+    if (shot->sound_labels->len > 0)
+        g_string_append_printf(out, "labels %u\n", shot->sound_labels->len);
+    for (guint k = 0; k < shot->sound_labels->len; k++) {
+        const SoundLabel *label = &g_array_index(shot->sound_labels, SoundLabel, k);
+
+        g_string_append_printf(out, "label %u %s\n", label->frame + 1, label->text);
+    }
     if (shot->camera_keys->len > 0)
         g_string_append_printf(out, "cameras %u\n", shot->camera_keys->len);
     for (guint k = 0; k < shot->camera_keys->len; k++) {
@@ -455,6 +466,39 @@ static gboolean read_camera_key(const char *line, int version, CameraKey *key)
     return TRUE;
 }
 
+/* Reads the "labels <number>" line, if there is one, and the label lines it promises,
+ * which must come in order of frame. */
+static gboolean read_sound_labels(Reader *reader, Shot *shot, GError **error)
+{
+    const char *line = next_line(reader);
+    guint count = 0;
+    int used = -1;
+
+    if (line == NULL || strncmp(line, "labels", strlen("labels")) != 0) {
+        reader->next--;
+        return TRUE;
+    }
+    if (sscanf(line, "labels %u%n", &count, &used) != 1 || used != (int)strlen(line) ||
+        count == 0 || !g_ascii_isdigit(line[7]))
+        return fail(error, reader, "\u201clabels <number>\u201d, at least 1");
+    for (guint k = 0; k < count; k++) {
+        guint frame = 0;
+        int number_end = -1;
+
+        line = next_line(reader);
+        if (line == NULL || sscanf(line, "label %u%n", &frame, &number_end) != 1 ||
+            !g_ascii_isdigit(line[6]) || frame == 0 || line[number_end] != ' ' ||
+            !shot_sound_label_valid(line + number_end + 1))
+            return fail(error, reader, "\u201clabel <frame> <text>\u201d, with a short text");
+        if (k > 0 && frame - 1 <= g_array_index(shot->sound_labels, SoundLabel, k - 1).frame)
+            return fail(error, reader, "a label frame after the one before");
+        SoundLabel label = { frame - 1, g_strdup(line + number_end + 1) };
+
+        g_array_append_val(shot->sound_labels, label);
+    }
+    return TRUE;
+}
+
 /* Reads the "cameras <number>" line, if there is one, and the camera lines it
  * promises, which must come in order of frame. */
 static gboolean read_cameras(Reader *reader, Shot *shot, GError **error)
@@ -517,6 +561,36 @@ static gboolean read_shot(Reader *reader, Shot *shot, GError **error)
             reader->next--;
         }
     }
+    if (version >= 12) {
+        const char *key = "sound ";
+
+        line = next_line(reader);
+        if (line != NULL && strncmp(line, key, strlen(key)) == 0) {
+            if (line[strlen(key)] == '\0')
+                return fail(error, reader, "\u201csound <path>\u201d");
+            shot->sound = g_strdup(line + strlen(key));
+        } else {
+            reader->next--;
+        }
+    }
+    if (version >= 14 && shot->sound != NULL) {
+        const char *key = "sound-start ";
+
+        line = next_line(reader);
+        if (line != NULL && strncmp(line, key, strlen(key)) == 0) {
+            guint frame = 0;
+            int used = -1;
+
+            if (sscanf(line, "sound-start %u%n", &frame, &used) != 1 || used != (int)strlen(line) ||
+                !g_ascii_isdigit(line[strlen(key)]) || frame < 2)
+                return fail(error, reader, "\u201csound-start <frame>\u201d, after the first");
+            shot->sound_start = frame - 1;
+        } else {
+            reader->next--;
+        }
+    }
+    if (version >= 13 && !read_sound_labels(reader, shot, error))
+        return FALSE;
     if (version >= 10 && !read_cameras(reader, shot, error))
         return FALSE;
     if (version >= 4) {
@@ -577,6 +651,17 @@ gboolean shot_save(const Shot *shot, const char *path, GError **error)
     return ok;
 }
 
+/* *path, if it is relative, made relative to dir instead. */
+static void make_absolute(char **path, const char *dir)
+{
+    if (*path == NULL || g_path_is_absolute(*path))
+        return;
+    char *full = g_canonicalize_filename(*path, dir);
+
+    g_free(*path);
+    *path = full;
+}
+
 Shot *shot_load(const char *path, GError **error)
 {
     char *text = NULL;
@@ -592,13 +677,12 @@ Shot *shot_load(const char *path, GError **error)
     }
     Shot *shot = shot_from_text(text, error);
     g_free(text);
-    if (shot != NULL && shot->background != NULL && !g_path_is_absolute(shot->background)) {
+    if (shot != NULL) {
         char *full = absolute_path(path);
         char *dir = g_path_get_dirname(full);
-        char *background = g_canonicalize_filename(shot->background, dir);
 
-        g_free(shot->background);
-        shot->background = background;
+        make_absolute(&shot->background, dir);
+        make_absolute(&shot->sound, dir);
         g_free(dir);
         g_free(full);
     }

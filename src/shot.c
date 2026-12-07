@@ -15,6 +15,9 @@ typedef enum {
     EDIT_ADD_LEVEL,
     EDIT_DELETE_LEVEL,
     EDIT_SET_BACKGROUND,
+    EDIT_SET_SOUND,
+    EDIT_SET_SOUND_LABEL,
+    EDIT_SET_SOUND_START,
     EDIT_SET_LEVEL_HIDDEN,
     EDIT_SET_LEVEL_LOCKED,
     EDIT_ERASE,
@@ -28,7 +31,8 @@ typedef enum {
 static gboolean edit_is_shot_wide(EditKind kind)
 {
     return kind == EDIT_ADD_LEVEL || kind == EDIT_DELETE_LEVEL || kind == EDIT_SET_BACKGROUND ||
-           kind == EDIT_SET_LEVEL_HIDDEN || kind == EDIT_SET_LEVEL_LOCKED ||
+           kind == EDIT_SET_SOUND || kind == EDIT_SET_SOUND_LABEL ||
+           kind == EDIT_SET_SOUND_START || kind == EDIT_SET_LEVEL_HIDDEN || kind == EDIT_SET_LEVEL_LOCKED ||
            kind == EDIT_MOVE_LEVEL || kind == EDIT_SET_CAMERA;
 }
 
@@ -130,6 +134,11 @@ static void level_free(gpointer data)
     g_free(level);
 }
 
+static void sound_label_clear(gpointer data)
+{
+    g_free(((SoundLabel *)data)->text);
+}
+
 static void edit_clear(gpointer data)
 {
     Edit *edit = data;
@@ -147,7 +156,8 @@ static void edit_clear(gpointer data)
         fill_free(edit->removed);
     else if (edit->kind == EDIT_ADD_LEVEL || edit->kind == EDIT_DELETE_LEVEL)
         level_free(edit->removed);
-    else if (edit->kind == EDIT_SET_BACKGROUND)
+    else if (edit->kind == EDIT_SET_BACKGROUND || edit->kind == EDIT_SET_SOUND ||
+             edit->kind == EDIT_SET_SOUND_LABEL)
         g_free(edit->removed);
     else
         drawing_free(edit->removed);
@@ -227,6 +237,8 @@ Shot *shot_new(void)
     view_level(shot, 0);
     shot->frame = 0;
     shot->camera_keys = g_array_new(FALSE, FALSE, sizeof(CameraKey));
+    shot->sound_labels = g_array_new(FALSE, FALSE, sizeof(SoundLabel));
+    g_array_set_clear_func(shot->sound_labels, sound_label_clear);
     shot->mark_first = -1;
     shot->mark_last = -1;
     shot->undo_stack = g_array_new(FALSE, FALSE, sizeof(Edit));
@@ -244,7 +256,9 @@ void shot_free(Shot *shot)
     g_array_free(shot->undo_stack, TRUE);
     g_ptr_array_free(shot->levels, TRUE);
     g_free(shot->background);
+    g_free(shot->sound);
     g_array_free(shot->camera_keys, TRUE);
+    g_array_free(shot->sound_labels, TRUE);
     g_free(shot);
 }
 
@@ -707,6 +721,135 @@ gboolean shot_set_background(Shot *shot, const char *path)
 
     shot->background = g_strdup(path);
     record_edit(shot, (Edit){ .kind = EDIT_SET_BACKGROUND, .removed = old });
+    return TRUE;
+}
+
+/* Moves every label on by delta frames, which the caller has made sure leaves none before
+ * the first row. */
+static void shift_sound_labels(Shot *shot, gint64 delta)
+{
+    for (guint i = 0; i < shot->sound_labels->len; i++) {
+        SoundLabel *label = &g_array_index(shot->sound_labels, SoundLabel, i);
+
+        label->frame = (guint)((gint64)label->frame + delta);
+    }
+}
+
+gboolean shot_set_sound(Shot *shot, const char *path)
+{
+    if (path != NULL && (path[0] == '\0' || strpbrk(path, "\r\n") != NULL))
+        return FALSE;
+    if (g_strcmp0(path, shot->sound) == 0)
+        return FALSE;
+    char *old = shot->sound;
+    guint old_start = shot->sound_start;
+
+    shot->sound = g_strdup(path);
+    if (path == NULL)
+        shot->sound_start = 0;
+    record_edit(shot, (Edit){ .kind = EDIT_SET_SOUND, .removed = old, .frame = old_start });
+    return TRUE;
+}
+
+gboolean shot_can_move_sound_to(const Shot *shot, guint frame)
+{
+    if (shot->sound == NULL || frame >= shot_frame_count(shot))
+        return FALSE;
+    for (guint i = 0; i < shot->sound_labels->len; i++)
+        if ((gint64)g_array_index(shot->sound_labels, SoundLabel, i).frame +
+                (gint64)frame - (gint64)shot->sound_start < 0)
+            return FALSE;
+    return TRUE;
+}
+
+gboolean shot_set_sound_start(Shot *shot, guint frame)
+{
+    if (frame == shot->sound_start || !shot_can_move_sound_to(shot, frame))
+        return FALSE;
+    record_edit(shot, (Edit){ .kind = EDIT_SET_SOUND_START, .frame = shot->sound_start });
+    shift_sound_labels(shot, (gint64)frame - (gint64)shot->sound_start);
+    shot->sound_start = frame;
+    return TRUE;
+}
+
+gboolean shot_sound_label_valid(const char *text)
+{
+    if (text == NULL || text[0] == '\0' || !g_utf8_validate(text, -1, NULL) ||
+        g_utf8_strlen(text, -1) > SOUND_LABEL_MAX_CHARS)
+        return FALSE;
+    for (const char *p = text; *p != '\0'; p = g_utf8_next_char(p))
+        if (g_unichar_iscntrl(g_utf8_get_char(p)))
+            return FALSE;
+    return !g_unichar_isspace(g_utf8_get_char(text)) &&
+           !g_unichar_isspace(g_utf8_get_char(g_utf8_prev_char(text + strlen(text))));
+}
+
+/* The index of the first label on frame or after it: where the label on frame is, if
+ * there is one, or would go. */
+static guint sound_label_index(const Shot *shot, guint frame)
+{
+    guint i = 0;
+
+    while (i < shot->sound_labels->len &&
+           g_array_index(shot->sound_labels, SoundLabel, i).frame < frame)
+        i++;
+    return i;
+}
+
+const char *shot_sound_label_at(const Shot *shot, guint frame)
+{
+    guint i = sound_label_index(shot, frame);
+
+    if (i < shot->sound_labels->len && g_array_index(shot->sound_labels, SoundLabel, i).frame == frame)
+        return g_array_index(shot->sound_labels, SoundLabel, i).text;
+    return NULL;
+}
+
+/* Puts text, which the shot takes, on frame (or with NULL takes the label off) and
+ * returns the label that was there, for the caller to free, or NULL. */
+static char *put_sound_label(Shot *shot, guint frame, char *text)
+{
+    guint i = sound_label_index(shot, frame);
+    gboolean had = i < shot->sound_labels->len &&
+                   g_array_index(shot->sound_labels, SoundLabel, i).frame == frame;
+    char *old = NULL;
+
+    if (had) {
+        SoundLabel *label = &g_array_index(shot->sound_labels, SoundLabel, i);
+
+        old = label->text;
+        if (text != NULL) {
+            label->text = text;
+        } else {
+            label->text = NULL;
+            g_array_remove_index(shot->sound_labels, i);
+        }
+    } else if (text != NULL) {
+        SoundLabel label = { frame, text };
+
+        g_array_insert_val(shot->sound_labels, i, label);
+    }
+    return old;
+}
+
+gboolean shot_set_sound_label(Shot *shot, guint frame, const char *text)
+{
+    char *clean = text != NULL ? g_strstrip(g_strdup(text)) : NULL;
+
+    if (frame >= shot_frame_count(shot) ||
+        (clean != NULL && clean[0] != '\0' && !shot_sound_label_valid(clean))) {
+        g_free(clean);
+        return FALSE;
+    }
+    if (clean != NULL && clean[0] == '\0')
+        g_clear_pointer(&clean, g_free);
+    if (g_strcmp0(clean, shot_sound_label_at(shot, frame)) == 0) {
+        g_free(clean);
+        return FALSE;
+    }
+    char *old = put_sound_label(shot, frame, clean);
+
+    record_edit(shot, (Edit){ .kind = EDIT_SET_SOUND_LABEL, .frame = frame, .removed = old });
     return TRUE;
 }
 
@@ -1454,6 +1597,39 @@ static void swap_background(Shot *shot, Edit *edit)
     edit->removed = shown;
 }
 
+/* The same for the sound's path. */
+static void swap_sound(Shot *shot, Edit *edit)
+{
+    char *shown = shot->sound;
+    guint start = shot->sound_start;
+
+    shot->sound = edit->removed;
+    edit->removed = shown;
+    shot->sound_start = edit->frame;
+    edit->frame = start;
+}
+
+/* The edit holds the row the sound starts on that it doesn't have right now; undo and
+ * redo each swap it with the shot's, with the labels moving along. */
+static void swap_sound_start(Shot *shot, Edit *edit)
+{
+    guint start = shot->sound_start;
+
+    shift_sound_labels(shot, (gint64)edit->frame - (gint64)start);
+    shot->sound_start = edit->frame;
+    edit->frame = start;
+    land_on_frame(shot, shot->sound_start);
+}
+
+/* The edit holds the label the frame doesn't have right now (or NULL if it has one
+ * and would have none); undo and redo each swap it with the shot's. The sheet goes to
+ * the frame, so the change is on show. */
+static void swap_sound_label(Shot *shot, Edit *edit)
+{
+    edit->removed = put_sound_label(shot, edit->frame, edit->removed);
+    land_on_frame(shot, edit->frame);
+}
+
 /* The edit holds the position the frame doesn't have right now (or that it has
  * none); undo and redo each swap it with the shot's. The sheet goes to the frame,
  * so the change is on show. */
@@ -1551,6 +1727,15 @@ static gboolean undo_one(Shot *shot)
     case EDIT_SET_BACKGROUND:
         swap_background(shot, &edit);
         break;
+    case EDIT_SET_SOUND:
+        swap_sound(shot, &edit);
+        break;
+    case EDIT_SET_SOUND_LABEL:
+        swap_sound_label(shot, &edit);
+        break;
+    case EDIT_SET_SOUND_START:
+        swap_sound_start(shot, &edit);
+        break;
     case EDIT_SET_LEVEL_HIDDEN:
     case EDIT_SET_LEVEL_LOCKED:
         flip_flag(shot, &edit);
@@ -1639,6 +1824,15 @@ static void redo_one(Shot *shot)
         break;
     case EDIT_SET_BACKGROUND:
         swap_background(shot, &edit);
+        break;
+    case EDIT_SET_SOUND:
+        swap_sound(shot, &edit);
+        break;
+    case EDIT_SET_SOUND_LABEL:
+        swap_sound_label(shot, &edit);
+        break;
+    case EDIT_SET_SOUND_START:
+        swap_sound_start(shot, &edit);
         break;
     case EDIT_SET_LEVEL_HIDDEN:
     case EDIT_SET_LEVEL_LOCKED:
