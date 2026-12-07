@@ -4,31 +4,26 @@
 
 guint xsheet_frame_count(const Shot *shot)
 {
-    guint frames = 0;
-
-    for (guint d = 0; d < shot_count(shot); d++)
-        frames += ((const Drawing *)g_ptr_array_index(shot->drawings, d))->hold;
-    return frames;
-}
-
-guint xsheet_first_frame(const Shot *shot, guint index)
-{
-    guint frame = 0;
-
-    for (guint d = 0; d < index && d < shot_count(shot); d++)
-        frame += ((const Drawing *)g_ptr_array_index(shot->drawings, d))->hold;
-    return frame;
+    return shot->frames->len;
 }
 
 int xsheet_drawing_at_frame(const Shot *shot, guint frame)
 {
-    guint end = 0;
+    guint index = 0;
 
-    for (guint d = 0; d < shot_count(shot); d++) {
-        end += ((const Drawing *)g_ptr_array_index(shot->drawings, d))->hold;
-        if (frame < end)
-            return (int)d;
-    }
+    if (frame >= shot->frames->len ||
+        !g_ptr_array_find(shot->drawings, g_ptr_array_index(shot->frames, frame), &index))
+        return -1;
+    return (int)index;
+}
+
+int xsheet_first_frame(const Shot *shot, guint index)
+{
+    if (index >= shot_count(shot))
+        return -1;
+    for (guint f = 0; f < shot->frames->len; f++)
+        if (g_ptr_array_index(shot->frames, f) == g_ptr_array_index(shot->drawings, index))
+            return (int)f;
     return -1;
 }
 
@@ -41,14 +36,14 @@ guint xsheet_frame_at_time(gint64 elapsed_us, guint frames)
 
 int xsheet_height(guint frames)
 {
-    return (int)frames * XSHEET_ROW_HEIGHT;
+    return ((int)frames + 1) * XSHEET_ROW_HEIGHT;
 }
 
 int xsheet_frame_at(guint frames, double y)
 {
     double row = floor(y / XSHEET_ROW_HEIGHT);
 
-    if (row < 0 || row >= frames)
+    if (row < 0 || row > frames)
         return -1;
     return (int)row;
 }
@@ -77,14 +72,15 @@ static gboolean rect_contains(XSheetRect rect, double x, double y)
 
 XSheetHit xsheet_hit(const Shot *shot, double x, double y)
 {
-    XSheetHit hit = { XSHEET_PART_NONE, -1 };
+    XSheetHit hit = { XSHEET_PART_NONE, -1, -1 };
     int frame = xsheet_frame_at(xsheet_frame_count(shot), y);
 
     if (frame < 0)
         return hit;
+    hit.frame = frame;
     hit.drawing = xsheet_drawing_at_frame(shot, (guint)frame);
     hit.part = XSHEET_PART_ROW;
-    if ((guint)frame == xsheet_first_frame(shot, (guint)hit.drawing)) {
+    if (hit.drawing >= 0 && shot_run_start(shot, (guint)frame) == (guint)frame) {
         if (rect_contains(xsheet_button_rect((guint)frame, XSHEET_PART_SHORTER), x, y))
             hit.part = XSHEET_PART_SHORTER;
         else if (rect_contains(xsheet_button_rect((guint)frame, XSHEET_PART_LONGER), x, y))

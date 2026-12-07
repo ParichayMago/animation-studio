@@ -5,7 +5,10 @@
 #include <string.h>
 
 #define MAGIC "animation-studio-shot"
-#define VERSION 2
+#define VERSION 3
+
+/* Shots of format 2 gave every drawing a single run of frames, up to this long. */
+#define V2_MAX_HOLD 99
 
 G_DEFINE_QUARK(animation-studio-shot-file-error, shot_file_error)
 
@@ -24,7 +27,6 @@ char *shot_to_text(const Shot *shot)
     for (guint d = 0; d < shot_count(shot); d++) {
         const Drawing *drawing = g_ptr_array_index(shot->drawings, d);
         g_string_append_printf(out, "drawing %u strokes %u\n", d + 1, drawing->strokes->len);
-        g_string_append_printf(out, "hold %u\n", drawing->hold);
         for (guint s = 0; s < drawing->strokes->len; s++) {
             const Stroke *stroke = g_ptr_array_index(drawing->strokes, s);
             g_string_append_printf(out, "stroke %u points %u\n", s + 1, stroke->points->len);
@@ -36,6 +38,13 @@ char *shot_to_text(const Shot *shot)
                 g_string_append_c(out, '\n');
             }
         }
+    }
+    g_string_append_printf(out, "frames %u\n", shot->frames->len);
+    for (guint f = 0; f < shot->frames->len; f++) {
+        guint index = 0;
+
+        g_ptr_array_find(shot->drawings, g_ptr_array_index(shot->frames, f), &index);
+        g_string_append_printf(out, "%u\n", index + 1);
     }
     return g_string_free(out, FALSE);
 }
@@ -110,27 +119,30 @@ static gboolean read_point(Reader *reader, Point *point, GError **error)
     return TRUE;
 }
 
-static gboolean read_drawing(Reader *reader, Drawing *drawing, guint index, GError **error)
+/* *hold is how long format 2 said the drawing is shot for. */
+static gboolean read_drawing(Reader *reader, Drawing *drawing, guint index, guint *hold,
+                             GError **error)
 {
     guint strokes;
 
+    *hold = DEFAULT_HOLD;
     if (!read_header(reader, "drawing", index, "strokes", &strokes, error))
         return FALSE;
-    if (reader->version >= 2) {
+    if (reader->version == 2) {
         const char *line = next_line(reader);
         char *end = NULL;
-        guint64 hold = 0;
+        guint64 value = 0;
 
         if (line != NULL && strncmp(line, "hold ", 5) == 0 && g_ascii_isdigit(line[5]))
-            hold = g_ascii_strtoull(line + 5, &end, 10);
-        if (end == NULL || *end != '\0' || hold < MIN_HOLD || hold > MAX_HOLD) {
-            char *expected = g_strdup_printf("\u201chold <number>\u201d, from %d to %d",
-                                             MIN_HOLD, MAX_HOLD);
+            value = g_ascii_strtoull(line + 5, &end, 10);
+        if (end == NULL || *end != '\0' || value < 1 || value > V2_MAX_HOLD) {
+            char *expected = g_strdup_printf("\u201chold <number>\u201d, from 1 to %d",
+                                             V2_MAX_HOLD);
             fail(error, reader, expected);
             g_free(expected);
             return FALSE;
         }
-        drawing->hold = (guint)hold;
+        *hold = (guint)value;
     }
     for (guint s = 1; s <= strokes; s++) {
         guint points;
@@ -148,6 +160,45 @@ static gboolean read_drawing(Reader *reader, Drawing *drawing, guint index, GErr
                 return FALSE;
             stroke_add_point(stroke, pt.x, pt.y);
         }
+    }
+    return TRUE;
+}
+
+/* Fills the sheet: from the frames lines of format 3, or from the drawings'
+ * holds, one run each in order, for earlier formats. */
+static gboolean read_frames(Reader *reader, Shot *shot, const GArray *holds, GError **error)
+{
+    guint drawings = shot_count(shot);
+
+    g_ptr_array_set_size(shot->frames, 0);
+    if (reader->version < 3) {
+        for (guint d = 0; d < drawings; d++)
+            for (guint i = 0; i < g_array_index(holds, guint, d); i++)
+                g_ptr_array_add(shot->frames, g_ptr_array_index(shot->drawings, d));
+        return TRUE;
+    }
+
+    const char *line = next_line(reader);
+    guint frames = 0;
+    int used = -1;
+
+    if (line == NULL || sscanf(line, "frames %u%n", &frames, &used) != 1 ||
+        used != (int)strlen(line) || !g_ascii_isdigit(line[7]))
+        return fail(error, reader, "\u201cframes <number>\u201d");
+    for (guint f = 0; f < frames; f++) {
+        char *end = NULL;
+        guint64 number = 0;
+
+        line = next_line(reader);
+        if (line != NULL && g_ascii_isdigit(line[0]))
+            number = g_ascii_strtoull(line, &end, 10);
+        if (end == NULL || *end != '\0' || number < 1 || number > drawings) {
+            char *expected = g_strdup_printf("a drawing number from 1 to %u", drawings);
+            fail(error, reader, expected);
+            g_free(expected);
+            return FALSE;
+        }
+        g_ptr_array_add(shot->frames, g_ptr_array_index(shot->drawings, number - 1));
     }
     return TRUE;
 }
@@ -179,11 +230,21 @@ static gboolean read_shot(Reader *reader, Shot *shot, GError **error)
         used != (int)strlen(line) || drawings == 0)
         return fail(error, reader, "\u201cdrawings <number>\u201d, at least 1");
 
-    for (guint d = 1; d <= drawings; d++) {
+    GArray *holds = g_array_new(FALSE, FALSE, sizeof(guint));
+    gboolean ok = TRUE;
+
+    for (guint d = 1; ok && d <= drawings; d++) {
         Drawing *drawing = d == 1 ? shot_current_drawing(shot) : shot_add_drawing(shot);
-        if (!read_drawing(reader, drawing, d, error))
-            return FALSE;
+        guint hold;
+
+        ok = read_drawing(reader, drawing, d, &hold, error);
+        g_array_append_val(holds, hold);
     }
+    if (ok)
+        ok = read_frames(reader, shot, holds, error);
+    g_array_free(holds, TRUE);
+    if (!ok)
+        return FALSE;
 
     if (next_line(reader) != NULL)
         return fail(error, reader, "the end of the file");
@@ -208,7 +269,7 @@ Shot *shot_from_text(const char *text, GError **error)
         return NULL;
     }
     shot_forget_history(shot);
-    shot_go_to(shot, 0);
+    shot_reset_view(shot);
     return shot;
 }
 

@@ -17,23 +17,27 @@ typedef struct {
     GArray *points; /* of Point */
 } Stroke;
 
-/* Every drawing starts on twos: shot for two frames. */
+/* Every drawing is shot for two frames when it is added: on twos. */
 #define DEFAULT_HOLD 2
-#define MIN_HOLD 1
-#define MAX_HOLD 99
 
 typedef struct {
     GPtrArray *strokes; /* of Stroke*, owned */
-    guint hold;         /* frames it is shot for, MIN_HOLD to MAX_HOLD */
 } Drawing;
 
 typedef struct {
     GPtrArray *drawings; /* of Drawing*, owned; never empty */
     guint current;
 
-    /* Undo history, oldest first. Only shot_begin_stroke, shot_add_drawing,
-     * shot_delete_drawing and shot_set_hold record edits, so anything else that changes drawings
-     * must forget it. */
+    /* The exposure sheet: the drawing shot on each frame, in order. A drawing
+     * may be on any number of frames, or none. Frames point at drawings in
+     * `drawings`, so drawings keep their place on the sheet as they are
+     * renumbered. */
+    GPtrArray *frames; /* of Drawing*, not owned */
+    guint frame;       /* the frame the sheet is on, or frames->len for the blank row after it */
+
+    /* Undo history, oldest first. Only the shot_ functions below that say they
+     * can be undone record edits, so anything else that changes drawings or
+     * frames must forget it. */
     GArray *undo_stack; /* of Edit (private to shot.c) */
     GArray *redo_stack; /* most recently undone last */
     guint64 last_edit_id;
@@ -51,20 +55,50 @@ Drawing *shot_previous_drawing(const Shot *shot);
 Drawing *shot_next_drawing(const Shot *shot);
 
 /* Inserts a blank drawing right after the current one and makes it current.
- * Can be undone. */
+ * It is shot for DEFAULT_HOLD frames, put on the sheet after the run of frames
+ * the sheet is on, or at its end if the sheet is on the blank row. Can be
+ * undone. */
 Drawing *shot_add_drawing(Shot *shot);
 
-/* Removes the current drawing; the one after it, or else the one before,
- * becomes current. Can be undone. Returns FALSE, doing nothing, when it is the
- * only drawing, since a shot always has at least one. */
+/* Removes the current drawing and the frames it is on; the one after it, or
+ * else the one before, becomes current. Can be undone. Returns FALSE, doing
+ * nothing, when it is the only drawing, since a shot always has at least one. */
 gboolean shot_delete_drawing(Shot *shot);
 gboolean shot_can_delete_drawing(const Shot *shot);
 
-/* Sets how many frames the drawing at index is shot for, clamped to
- * MIN_HOLD..MAX_HOLD. Can be undone. Returns FALSE, doing nothing, if index is
- * out of range or the hold would not change. */
-gboolean shot_set_hold(Shot *shot, guint index, int hold);
-gboolean shot_adjust_hold(Shot *shot, guint index, int delta);
+/* The drawing's number on the sheet is its index plus one. These work on the
+ * sheet, whose frames count from 0. */
+
+/* The run of consecutive frames showing the same drawing that frame is in:
+ * its first frame, and the frame after its last. */
+guint shot_run_start(const Shot *shot, guint frame);
+guint shot_run_end(const Shot *shot, guint frame);
+
+/* Puts the sheet on frame, or the blank row after the last frame, and makes
+ * the drawing shot on that frame current. Returns TRUE if either changed. */
+gboolean shot_select_frame(Shot *shot, guint frame);
+
+/* Shoots the drawing at index on frame; on the blank row after the last frame
+ * that adds a frame. Can be undone. Returns FALSE, doing nothing, if index or
+ * frame is out of range or the frame already shows that drawing. */
+gboolean shot_set_frame_drawing(Shot *shot, guint frame, guint index);
+
+/* Holds the run frame is in for one frame more, pushing the frames after it
+ * down, or one fewer, which a run of a single frame can't do. Can be undone. */
+gboolean shot_hold_more(Shot *shot, guint frame);
+gboolean shot_hold_less(Shot *shot, guint frame);
+
+/* Takes frame off the sheet, closing the gap so the frames after it move up,
+ * or opens a frame at frame showing the same drawing as it did, pushing it and
+ * the frames after it down. Neither touches the drawings, and the sheet stays
+ * on frame. Can be undone. Return FALSE, doing nothing, on the blank row or past
+ * it, which has no frame. */
+gboolean shot_delete_frame(Shot *shot, guint frame);
+gboolean shot_insert_frame(Shot *shot, guint frame);
+
+/* Goes to the first drawing and the first frame showing it, as when a shot is
+ * opened. */
+void shot_reset_view(Shot *shot);
 
 /* Starts a stroke on the current drawing. Can be undone; points added to the
  * stroke later are undone with it. */
@@ -85,7 +119,9 @@ guint64 shot_edit_state(const Shot *shot);
 void shot_forget_history(Shot *shot);
 
 /* Moves the current drawing by delta, stopping at the first and last.
- * Returns TRUE if the current drawing changed. */
+ * Returns TRUE if the current drawing changed. The sheet moves to the new
+ * drawing's first frame, unless it is already on a frame showing that drawing
+ * or the drawing is on no frame. */
 gboolean shot_step(Shot *shot, int delta);
 gboolean shot_go_to(Shot *shot, guint index);
 

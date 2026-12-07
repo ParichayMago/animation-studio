@@ -14,20 +14,52 @@ static Shot *make_ball_shot(void)
     shot_add_drawing(shot);                                    /* left blank */
     Stroke *line = drawing_begin_stroke(shot_add_drawing(shot), 0, 0);
     stroke_add_point(line, PAPER_WIDTH, PAPER_HEIGHT);
-    shot_set_hold(shot, 0, 1);
-    shot_set_hold(shot, 2, 7);
+    /* Drawings 1 2 3 on twos, then the ball goes back: 1 1 2 2 3 3, then 2 1 1 3. */
+    shot_select_frame(shot, shot->frames->len);
+    shot_set_frame_drawing(shot, 6, 1);
+    shot_set_frame_drawing(shot, 7, 0);
+    shot_hold_more(shot, 7);
+    shot_set_frame_drawing(shot, 9, 2);
     shot_go_to(shot, 1);
     return shot;
 }
 
+static void expect_invalid(const char *text, const char *message_part);
+
+static char *sheet(const Shot *shot)
+{
+    GString *out = g_string_new(NULL);
+
+    for (guint f = 0; f < shot->frames->len; f++) {
+        guint index = 0;
+
+        g_ptr_array_find(shot->drawings, g_ptr_array_index(shot->frames, f), &index);
+        g_string_append_printf(out, "%s%u", f > 0 ? " " : "", index + 1);
+    }
+    return g_string_free(out, FALSE);
+}
+
+static void assert_sheet(const Shot *shot, const char *expected)
+{
+    char *actual = sheet(shot);
+
+    g_assert_cmpstr(actual, ==, expected);
+    g_free(actual);
+}
+
 static void assert_same_shot(const Shot *a, const Shot *b)
 {
+    char *sheet_a = sheet(a);
+    char *sheet_b = sheet(b);
+
+    g_assert_cmpstr(sheet_a, ==, sheet_b);
+    g_free(sheet_a);
+    g_free(sheet_b);
     g_assert_cmpuint(shot_count(a), ==, shot_count(b));
     for (guint d = 0; d < shot_count(a); d++) {
         const Drawing *da = g_ptr_array_index(a->drawings, d);
         const Drawing *db = g_ptr_array_index(b->drawings, d);
         g_assert_cmpuint(da->strokes->len, ==, db->strokes->len);
-        g_assert_cmpuint(da->hold, ==, db->hold);
         for (guint s = 0; s < da->strokes->len; s++) {
             const Stroke *sa = g_ptr_array_index(da->strokes, s);
             const Stroke *sb = g_ptr_array_index(db->strokes, s);
@@ -53,6 +85,8 @@ static void test_text_round_trip(void)
     g_assert_nonnull(copy);
     assert_same_shot(shot, copy);
     g_assert_cmpuint(copy->current, ==, 0);
+    g_assert_cmpuint(copy->frame, ==, 0);
+    assert_sheet(copy, "1 1 2 2 3 3 2 1 1 3");
     g_assert_false(shot_can_undo(copy)); /* opening a shot isn't an edit */
 
     char *again = shot_to_text(copy);
@@ -70,19 +104,23 @@ static void test_text_format(void)
     Stroke *stroke = drawing_begin_stroke(shot_current_drawing(shot), 1.5, 2);
     stroke_add_point(stroke, 3, 4.25);
     shot_add_drawing(shot);
-    shot_set_hold(shot, 1, 3);
+    shot_set_frame_drawing(shot, 4, 0);
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 2\n"
+                    "animation-studio-shot 3\n"
                     "drawings 2\n"
                     "drawing 1 strokes 1\n"
-                    "hold 2\n"
                     "stroke 1 points 2\n"
                     "1.50 2.00\n"
                     "3.00 4.25\n"
                     "drawing 2 strokes 0\n"
-                    "hold 3\n");
+                    "frames 5\n"
+                    "1\n"
+                    "1\n"
+                    "2\n"
+                    "2\n"
+                    "1\n");
     g_free(text);
     shot_free(shot);
 }
@@ -116,7 +154,7 @@ static void test_numbers_ignore_locale(void)
     g_free(saved);
 }
 
-static void test_format_one_files_start_on_twos(void)
+static void test_older_formats_are_read_on_twos_or_by_hold(void)
 {
     GError *error = NULL;
     Shot *shot = shot_from_text("animation-studio-shot 1\n"
@@ -126,14 +164,51 @@ static void test_format_one_files_start_on_twos(void)
                                 &error);
 
     g_assert_no_error(error);
-    g_assert_cmpuint(shot_count(shot), ==, 2);
-    for (guint d = 0; d < 2; d++)
-        g_assert_cmpuint(((Drawing *)g_ptr_array_index(shot->drawings, d))->hold, ==, 2);
+    assert_sheet(shot, "1 1 2 2");
     g_assert_false(shot_can_undo(shot));
     shot_free(shot);
+
+    shot = shot_from_text("animation-studio-shot 2\n"
+                          "drawings 3\n"
+                          "drawing 1 strokes 0\n"
+                          "hold 1\n"
+                          "drawing 2 strokes 0\n"
+                          "hold 3\n"
+                          "drawing 3 strokes 0\n"
+                          "hold 2\n",
+                          &error);
+    g_assert_no_error(error);
+    assert_sheet(shot, "1 2 2 2 3 3");
+    g_assert_cmpuint(shot->current, ==, 0);
+    shot_free(shot);
+
+    expect_invalid("animation-studio-shot 2\ndrawings 1\ndrawing 1 strokes 0\nhold 100\n",
+                   "Line 4");
+    expect_invalid("animation-studio-shot 2\ndrawings 1\ndrawing 1 strokes 0\nhold 0\n",
+                   "Line 4");
+    expect_invalid("animation-studio-shot 2\ndrawings 1\ndrawing 1 strokes 0\n",
+                   "ends too early");
 }
 
-static void test_holds_round_trip(void)
+static void test_a_sheet_with_no_frames_round_trips(void)
+{
+    GError *error = NULL;
+    Shot *empty = shot_from_text("animation-studio-shot 3\ndrawings 1\ndrawing 1 strokes 0\n"
+                                 "frames 0\n",
+                                 &error);
+    g_assert_no_error(error);
+    g_assert_cmpuint(empty->frames->len, ==, 0);
+    g_assert_cmpuint(empty->frame, ==, 0);
+    char *text = shot_to_text(empty);
+    Shot *again = shot_from_text(text, &error);
+    g_assert_no_error(error);
+    g_assert_cmpuint(again->frames->len, ==, 0);
+    g_free(text);
+    shot_free(again);
+    shot_free(empty);
+}
+
+static void test_frames_round_trip(void)
 {
     Shot *shot = make_ball_shot();
     char *text = shot_to_text(shot);
@@ -141,9 +216,7 @@ static void test_holds_round_trip(void)
     Shot *copy = shot_from_text(text, &error);
 
     g_assert_no_error(error);
-    g_assert_cmpuint(((Drawing *)g_ptr_array_index(copy->drawings, 0))->hold, ==, 1);
-    g_assert_cmpuint(((Drawing *)g_ptr_array_index(copy->drawings, 1))->hold, ==, 2);
-    g_assert_cmpuint(((Drawing *)g_ptr_array_index(copy->drawings, 2))->hold, ==, 7);
+    assert_sheet(copy, "1 1 2 2 3 3 2 1 1 3");
     g_free(text);
     shot_free(copy);
     shot_free(shot);
@@ -198,16 +271,31 @@ static void test_rejects_bad_files(void)
                    "Line 4");
 }
 
-static void test_rejects_bad_holds(void)
+static void test_rejects_bad_frames(void)
 {
-    const char *head = "animation-studio-shot 2\ndrawings 1\ndrawing 1 strokes 0\n";
-    const char *bad[] = { "", "hold\n", "hold 0\n", "hold 100\n", "hold -2\n", "hold +2\n",
-                          "hold two\n", "hold 2 \n", "hold 99999999999999999999\n",
-                          "stroke 1 points 1\n" };
+    const char *head = "animation-studio-shot 3\ndrawings 2\ndrawing 1 strokes 0\n"
+                       "drawing 2 strokes 0\n";
+    const struct {
+        const char *tail;
+        const char *message;
+    } bad[] = {
+        { "", "ends too early" },
+        { "frames\n", "Line 5" },
+        { "frames -1\n", "Line 5" },
+        { "frames 2\n1\n", "ends too early" },
+        { "frames 1\n0\n", "Line 6" },
+        { "frames 1\n3\n", "Line 6" },
+        { "frames 1\n-1\n", "Line 6" },
+        { "frames 1\n+1\n", "Line 6" },
+        { "frames 1\none\n", "Line 6" },
+        { "frames 1\n1 \n", "Line 6" },
+        { "frames 1\n99999999999999999999\n", "Line 6" },
+        { "frames 1\n1\n2\n", "Line 7" },
+    };
 
     for (gsize i = 0; i < G_N_ELEMENTS(bad); i++) {
-        char *text = g_strconcat(head, bad[i], NULL);
-        expect_invalid(text, i == 0 ? "ends too early" : "Line 4");
+        char *text = g_strconcat(head, bad[i].tail, NULL);
+        expect_invalid(text, bad[i].message);
         g_free(text);
     }
 }
@@ -215,7 +303,7 @@ static void test_rejects_bad_holds(void)
 static void test_rejects_newer_version(void)
 {
     GError *error = NULL;
-    Shot *shot = shot_from_text("animation-studio-shot 3\ndrawings 1\n", &error);
+    Shot *shot = shot_from_text("animation-studio-shot 4\ndrawings 1\n", &error);
 
     g_assert_null(shot);
     g_assert_error(error, SHOT_FILE_ERROR, SHOT_FILE_ERROR_NEWER_VERSION);
@@ -290,9 +378,10 @@ int main(int argc, char **argv)
     g_test_add_func("/shot-file/round-trip", test_text_round_trip);
     g_test_add_func("/shot-file/format", test_text_format);
     g_test_add_func("/shot-file/locale", test_numbers_ignore_locale);
-    g_test_add_func("/shot-file/format-one", test_format_one_files_start_on_twos);
-    g_test_add_func("/shot-file/holds", test_holds_round_trip);
-    g_test_add_func("/shot-file/bad-holds", test_rejects_bad_holds);
+    g_test_add_func("/shot-file/older-formats", test_older_formats_are_read_on_twos_or_by_hold);
+    g_test_add_func("/shot-file/empty-sheet", test_a_sheet_with_no_frames_round_trips);
+    g_test_add_func("/shot-file/frames", test_frames_round_trip);
+    g_test_add_func("/shot-file/bad-frames", test_rejects_bad_frames);
     g_test_add_func("/shot-file/crlf", test_crlf_and_trailing_blank_lines);
     g_test_add_func("/shot-file/bad-files", test_rejects_bad_files);
     g_test_add_func("/shot-file/newer-version", test_rejects_newer_version);

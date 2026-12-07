@@ -7,9 +7,10 @@
 
 /* Layout of the exposure sheet down the right side of the window: one row per
  * frame, the frame number on the left and beside it the drawing shot on that
- * frame. A drawing's number is written on the first frame it is shot for, and
- * a line carries it down the frames it is held. Those first rows also have a
- * button each to hold it for one frame fewer or one frame more. */
+ * frame, with one blank row after the last for adding frames. A drawing's
+ * number is written on the first frame of each run of frames it is shot for,
+ * and a line carries it down the rest of the run. Those first rows also have a
+ * button each to hold the run for one frame fewer or more. */
 
 #define XSHEET_ROW_HEIGHT 24
 #define XSHEET_FRAME_WIDTH 36
@@ -33,38 +34,41 @@ typedef struct {
 } XSheetRect;
 
 typedef enum {
-    XSHEET_PART_NONE,    /* below the last frame */
-    XSHEET_PART_ROW,     /* anywhere else on a frame's row */
-    XSHEET_PART_SHORTER, /* the button to hold the drawing one frame fewer */
-    XSHEET_PART_LONGER,  /* the button to hold the drawing one frame more */
+    XSHEET_PART_NONE,    /* below the blank row */
+    XSHEET_PART_ROW,     /* anywhere else on a row */
+    XSHEET_PART_SHORTER, /* the button to hold the run one frame fewer */
+    XSHEET_PART_LONGER,  /* the button to hold the run one frame more */
 } XSheetPart;
 
 typedef struct {
     XSheetPart part;
-    int drawing; /* the drawing shot on that frame, or -1 for XSHEET_PART_NONE */
+    int frame;   /* the row, which is the shot's frame count for the blank row; -1 for NONE */
+    int drawing; /* the drawing shot on that frame, or -1 for the blank row and NONE */
 } XSheetHit;
 
-/* Frames in the shot: every drawing's hold added up. */
+/* Frames in the shot. */
 guint xsheet_frame_count(const Shot *shot);
-
-/* The frame, counting from 0, on which drawing index is first shot. */
-guint xsheet_first_frame(const Shot *shot, guint index);
 
 /* The drawing shot on frame, or -1 if the shot has no such frame. */
 int xsheet_drawing_at_frame(const Shot *shot, guint frame);
+
+/* The first frame on which drawing index is shot, or -1 if it is on none. */
+int xsheet_first_frame(const Shot *shot, guint index);
 
 /* The frame showing elapsed_us microseconds after playback of a shot of the
  * given number of frames began. Playback loops. */
 guint xsheet_frame_at_time(gint64 elapsed_us, guint frames);
 
+/* Height of the sheet, with its blank row. */
 int xsheet_height(guint frames);
 
-/* The frame whose row contains y, or -1 if there is none. */
+/* The row containing y, from 0 to frames (the blank row), or -1 if there is
+ * none. */
 int xsheet_frame_at(guint frames, double y);
 
 XSheetRect xsheet_row_rect(guint frame);
 
-/* The button on the row of a drawing's first frame; part is
+/* The button on the row of the first frame of a run; part is
  * XSHEET_PART_SHORTER or XSHEET_PART_LONGER. */
 XSheetRect xsheet_button_rect(guint first_frame, XSheetPart part);
 
