@@ -704,6 +704,7 @@ static void test_going_to_a_drawing_goes_to_its_first_frame(void)
     g_assert_cmpuint(shot->current, ==, 0);
     /* Already on a frame showing drawing 1, so going to it again stays put; going
      * away and back lands on its first frame. */
+    g_assert_true(shot_go_to(shot, 0)); /* the light box goes back to the strip's order */
     g_assert_false(shot_go_to(shot, 0));
     g_assert_cmpuint(shot->frame, ==, 5);
     g_assert_true(shot_go_to(shot, 2));
@@ -1097,6 +1098,117 @@ static void test_a_shot_that_changes_one_frame_still_undoes_cleanly(void)
     shot_free(shot);
 }
 
+/* 1 1 2 2 3 3 2 1: out on twos to drawing 3, then back down the same way. */
+static Shot *shot_there_and_back(void)
+{
+    Shot *shot = shot_on_twos(3);
+
+    shot_set_frame_drawing(shot, 6, 1);
+    shot_set_frame_drawing(shot, 7, 0);
+    shot_forget_history(shot);
+    return shot;
+}
+
+static void assert_light_box(const Shot *shot, int before, int after)
+{
+    Drawing *previous = shot_previous_drawing(shot);
+    Drawing *next = shot_next_drawing(shot);
+
+    if (before < 0)
+        g_assert_null(previous);
+    else
+        g_assert_true(previous == g_ptr_array_index(shot->drawings, (guint)before));
+    if (after < 0)
+        g_assert_null(next);
+    else
+        g_assert_true(next == g_ptr_array_index(shot->drawings, (guint)after));
+}
+
+static void test_light_box_follows_the_sheet_when_moving_along_it(void)
+{
+    Shot *shot = shot_there_and_back();
+
+    /* Drawing 2 on the way back, between 3 before it and 1 after: the strip
+     * would say 1 before and 3 after. */
+    g_assert_true(shot_select_frame(shot, 6));
+    g_assert_cmpuint(shot->current, ==, 1);
+    assert_light_box(shot, 2, 0);
+
+    shot_select_frame(shot, 7);
+    assert_light_box(shot, 1, -1);
+    shot_select_frame(shot, 0);
+    assert_light_box(shot, -1, 1);
+
+    /* On the way out the sheet and the strip agree. */
+    shot_select_frame(shot, 3);
+    assert_light_box(shot, 0, 2);
+
+    /* Either frame of a held drawing sees the drawings on either side of it. */
+    shot_select_frame(shot, 5);
+    assert_light_box(shot, 1, 1);
+    shot_select_frame(shot, 4);
+    assert_light_box(shot, 1, 1);
+    shot_free(shot);
+}
+
+static void test_light_box_from_the_blank_row_looks_back_along_the_sheet(void)
+{
+    Shot *shot = shot_there_and_back();
+
+    shot_select_frame(shot, 6);
+    shot_select_frame(shot, 8);
+    g_assert_cmpuint(shot->current, ==, 1);
+    assert_light_box(shot, 0, -1);
+
+    shot_select_frame(shot, 7);
+    shot_select_frame(shot, 8);
+    assert_light_box(shot, 1, -1);
+    shot_free(shot);
+}
+
+static void test_light_box_follows_the_strip_when_moving_along_it(void)
+{
+    Shot *shot = shot_there_and_back();
+
+    shot_select_frame(shot, 6);
+    assert_light_box(shot, 2, 0);
+    g_assert_true(shot_step(shot, +1)); /* drawing 3 */
+    assert_light_box(shot, 1, -1);
+    g_assert_true(shot_step(shot, -1));
+    assert_light_box(shot, 0, 2);
+
+    /* Back to the sheet, and typing a number on it is moving along the sheet too. */
+    shot_select_frame(shot, 7);
+    assert_light_box(shot, 1, -1);
+    shot_set_frame_drawing(shot, 7, 2);
+    assert_light_box(shot, 1, -1);
+    g_assert_true(shot_go_to(shot, 2)); /* it was already the current drawing */
+    assert_light_box(shot, 1, -1);
+    shot_go_to(shot, 0);
+    assert_light_box(shot, -1, 1);
+
+    /* Adding a drawing and undoing things are moves by drawing. */
+    shot_select_frame(shot, 6);
+    shot_add_drawing(shot); /* the new drawing 3, between 2 and the old 3 */
+    assert_light_box(shot, 1, 3);
+    shot_free(shot);
+}
+
+static void test_light_box_sheet_neighbours_follow_edits(void)
+{
+    Shot *shot = shot_there_and_back();
+
+    shot_select_frame(shot, 6);
+    shot_set_frame_drawing(shot, 7, 2); /* 1 1 2 2 3 3 2 3 */
+    shot_select_frame(shot, 6);
+    assert_light_box(shot, 2, 2);
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(shot->frame, ==, 7);
+    shot_select_frame(shot, 6);
+    assert_light_box(shot, 2, 0);
+    shot_free(shot);
+}
+
 static void assert_range(const Shot *shot, guint first, guint last)
 {
     guint f = 99, l = 99;
@@ -1423,6 +1535,10 @@ int main(int argc, char **argv)
     g_test_add_func("/sheet/shoot-ones", test_shoot_one_frame_is_a_plain_set);
     g_test_add_func("/sheet/shoot-undo", test_a_shot_of_two_frames_is_one_undo);
     g_test_add_func("/sheet/shoot-partial-undo", test_a_shot_that_changes_one_frame_still_undoes_cleanly);
+    g_test_add_func("/light-box/along-the-sheet", test_light_box_follows_the_sheet_when_moving_along_it);
+    g_test_add_func("/light-box/blank-row", test_light_box_from_the_blank_row_looks_back_along_the_sheet);
+    g_test_add_func("/light-box/along-the-strip", test_light_box_follows_the_strip_when_moving_along_it);
+    g_test_add_func("/light-box/after-edits", test_light_box_sheet_neighbours_follow_edits);
     g_test_add_func("/marks/range", test_play_range_is_the_whole_shot_until_marked);
     g_test_add_func("/marks/not-edits", test_marks_are_not_edits);
     g_test_add_func("/marks/other-mark", test_marking_past_the_other_mark_removes_it);

@@ -41,6 +41,11 @@ typedef struct {
     int mark_first;
     int mark_last;
 
+    /* Whether the sheet or the strip was last used to move about, which decides
+     * what the light box shows either side: the drawings on the frames either
+     * side along the sheet, or the drawings either side in the strip. */
+    gboolean by_sheet;
+
     /* Undo history, oldest first. Only the shot_ functions below that say they
      * can be undone record edits, so anything else that changes drawings or
      * frames must forget it. */
@@ -54,10 +59,14 @@ void shot_free(Shot *shot);
 guint shot_count(const Shot *shot);
 Drawing *shot_current_drawing(const Shot *shot);
 
-/* The drawing before the current one, or NULL on the first drawing. */
+/* The drawing before the current one, or NULL on the first drawing; and the
+ * drawing after it, or NULL on the last. After moving along the sheet (see
+ * shot_select_frame and the edits to frames) they are instead the nearest
+ * different drawings on the frames before and after the frame the sheet is on,
+ * so a drawing shot on the way back has the one it follows before it, and NULL
+ * if there is none. Moving by drawing again, as with shot_go_to, goes back to
+ * the strip's order. */
 Drawing *shot_previous_drawing(const Shot *shot);
-
-/* The drawing after the current one, or NULL on the last drawing. */
 Drawing *shot_next_drawing(const Shot *shot);
 
 /* Inserts a blank drawing right after the current one and makes it current.
@@ -144,7 +153,8 @@ guint64 shot_edit_state(const Shot *shot);
 void shot_forget_history(Shot *shot);
 
 /* Moves the current drawing by delta, stopping at the first and last.
- * Returns TRUE if the current drawing changed. The sheet moves to the new
+ * Returns TRUE if the current drawing changed, or the light box went back to
+ * the strip's order. The sheet moves to the new
  * drawing's first frame, unless it is already on a frame showing that drawing
  * or the drawing is on no frame. */
 gboolean shot_step(Shot *shot, int delta);

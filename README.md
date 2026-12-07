@@ -46,6 +46,15 @@ faintly through the paper, the one before in red and the one after in green,
 so you can place a new drawing or an inbetween against them. The title bar
 shows which drawing you are on, and says when the light box is off.
 
+Which drawings those are depends on how you moved. Moving along the strip, with
+the arrow keys or by clicking a picture, they are the drawings either side of
+it in the strip. Moving along the exposure sheet, by clicking or `↑` `↓` or
+typing a number on it, red is the drawing shot on the frames just before the
+one the sheet is on and green the one on the frames just after, so a drawing
+shot on the way back has the one it follows in red and the one it leads to in
+green, whatever their numbers. A drawing held for several frames isn't shown
+against itself, but against the different drawings either side of it.
+
 The strip down the left of the window has a small numbered picture of every
 drawing, with the one you are on framed in orange. It scrolls to keep that
 drawing in view.

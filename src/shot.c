@@ -109,8 +109,34 @@ Drawing *shot_current_drawing(const Shot *shot)
     return g_ptr_array_index(shot->drawings, shot->current);
 }
 
+static Drawing *frame_drawing(const Shot *shot, guint frame);
+
+/* The nearest drawing other than the current one on a frame before the sheet's,
+ * or on the last frame when the sheet is on the blank row. */
+static Drawing *drawing_before_frame(const Shot *shot)
+{
+    const Drawing *current = shot_current_drawing(shot);
+
+    for (guint f = MIN(shot->frame, shot->frames->len); f > 0; f--)
+        if (frame_drawing(shot, f - 1) != current)
+            return frame_drawing(shot, f - 1);
+    return NULL;
+}
+
+static Drawing *drawing_after_frame(const Shot *shot)
+{
+    const Drawing *current = shot_current_drawing(shot);
+
+    for (guint f = shot->frame + 1; f < shot->frames->len; f++)
+        if (frame_drawing(shot, f) != current)
+            return frame_drawing(shot, f);
+    return NULL;
+}
+
 Drawing *shot_previous_drawing(const Shot *shot)
 {
+    if (shot->by_sheet)
+        return drawing_before_frame(shot);
     if (shot->current == 0)
         return NULL;
     return g_ptr_array_index(shot->drawings, shot->current - 1);
@@ -118,6 +144,8 @@ Drawing *shot_previous_drawing(const Shot *shot)
 
 Drawing *shot_next_drawing(const Shot *shot)
 {
+    if (shot->by_sheet)
+        return drawing_after_frame(shot);
     if (shot->current + 1 >= shot_count(shot))
         return NULL;
     return g_ptr_array_index(shot->drawings, shot->current + 1);
@@ -192,6 +220,8 @@ static void follow_current(Shot *shot)
 {
     const Drawing *current = shot_current_drawing(shot);
 
+    shot->by_sheet = FALSE;
+
     if (shot->frame < shot->frames->len && frame_drawing(shot, shot->frame) == current)
         return;
     for (guint f = 0; f < shot->frames->len; f++) {
@@ -207,6 +237,7 @@ static void follow_current(Shot *shot)
  * makes the drawing there current. */
 static void land_on_frame(Shot *shot, guint frame)
 {
+    shot->by_sheet = TRUE;
     shot->frame = MIN(frame, shot->frames->len);
     if (shot->frame < shot->frames->len)
         shot->current = drawing_index(shot, frame_drawing(shot, shot->frame));
@@ -216,11 +247,12 @@ gboolean shot_select_frame(Shot *shot, guint frame)
 {
     guint before_frame = shot->frame;
     guint before_current = shot->current;
+    gboolean was_by_sheet = shot->by_sheet;
 
     if (frame > shot->frames->len)
         return FALSE;
     land_on_frame(shot, frame);
-    return shot->frame != before_frame || shot->current != before_current;
+    return shot->frame != before_frame || shot->current != before_current || !was_by_sheet;
 }
 
 gboolean shot_mark_first(Shot *shot, guint frame)
@@ -313,6 +345,7 @@ Drawing *shot_add_drawing(Shot *shot)
     shot->current++;
     insert_frames(shot, frames, drawing);
     shot->frame = at;
+    shot->by_sheet = FALSE;
     record_edit(shot, (Edit){ .kind = EDIT_ADD_DRAWING, .drawing = shot->current,
                               .drawing_frames = frames });
     return drawing;
@@ -560,6 +593,7 @@ static void redo_one(Shot *shot)
         edit.removed = NULL;
         shot->current = edit.drawing;
         shot->frame = g_array_index(edit.drawing_frames, guint, 0);
+        shot->by_sheet = FALSE;
         break;
     case EDIT_DELETE_DRAWING:
         remove_frames(shot, edit.drawing_frames);
@@ -605,8 +639,14 @@ void shot_forget_history(Shot *shot)
 
 gboolean shot_go_to(Shot *shot, guint index)
 {
-    if (index >= shot_count(shot) || index == shot->current)
+    if (index >= shot_count(shot))
         return FALSE;
+    if (index == shot->current) {
+        gboolean was_by_sheet = shot->by_sheet;
+
+        shot->by_sheet = FALSE;
+        return was_by_sheet;
+    }
     shot->current = index;
     follow_current(shot);
     return TRUE;
