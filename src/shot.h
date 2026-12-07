@@ -153,6 +153,16 @@ gboolean shot_set_level_locked(Shot *shot, guint level, gboolean locked);
  * shot_delete_frame, shot_insert_frame) and shot_delete_level do nothing. */
 gboolean shot_is_locked(const Shot *shot);
 
+/* Moves the selected level one place up the stack (delta 1), over the level that
+ * was above it, or down (delta -1), under the one below, taking its drawings and
+ * its column of the sheet with it. It stays selected, and the sheet stays on the
+ * same row. Levels are numbered from the bottom, so its number changes. Can be
+ * undone. Returns FALSE, doing nothing, at the top or bottom of the stack. A
+ * hidden or locked level can be moved: only its place changes, not what is on
+ * it. */
+gboolean shot_move_level(Shot *shot, int delta);
+gboolean shot_can_move_level(const Shot *shot, int delta);
+
 /* Removes the selected level with its drawings and column; the level now at its
  * place, or else the one below, is selected. Can be undone. Returns FALSE,
  * doing nothing, when it is the only level, since a shot always has at least

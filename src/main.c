@@ -148,6 +148,8 @@ static void update_title(App *app)
     set_action_enabled(app, "redo", shot_can_redo(app->shot));
     set_action_enabled(app, "delete-drawing", shot_can_delete_drawing(app->shot));
     set_action_enabled(app, "delete-level", shot_can_delete_level(app->shot));
+    set_action_enabled(app, "move-level-up", shot_can_move_level(app->shot, +1));
+    set_action_enabled(app, "move-level-down", shot_can_move_level(app->shot, -1));
     set_action_enabled(app, "remove-background", app->shot->background != NULL);
     set_action_enabled(app, "reload-background", app->shot->background != NULL);
     update_frame_actions(app);
@@ -1108,6 +1110,29 @@ static void on_delete_level(GSimpleAction *action, GVariant *parameter, gpointer
         show_current_drawing(app);
 }
 
+static void move_level(App *app, int delta)
+{
+    stop_playback(app);
+    if (shot_move_level(app->shot, delta))
+        show_current_drawing(app);
+    else
+        beep(app);
+}
+
+static void on_move_level_up(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    (void)action;
+    (void)parameter;
+    move_level(user_data, +1);
+}
+
+static void on_move_level_down(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    (void)action;
+    (void)parameter;
+    move_level(user_data, -1);
+}
+
 static void toggle_level_visibility(App *app)
 {
     const Level *level = g_ptr_array_index(app->shot->levels, app->shot->level);
@@ -1562,6 +1587,8 @@ static GtkWidget *edit_menu_button(void)
     GMenu *level = g_menu_new();
     g_menu_append(level, "Add _Level", "win.add-level");
     g_menu_append(level, "Delete L_evel", "win.delete-level");
+    g_menu_append(level, "Move Level _Up", "win.move-level-up");
+    g_menu_append(level, "Move Level _Down", "win.move-level-down");
     g_menu_append(level, "Hide or Sho_w Level", "win.toggle-level-visibility");
     g_menu_append(level, "Loc_k or Unlock Level", "win.toggle-level-lock");
     g_menu_append_section(menu, NULL, G_MENU_MODEL(level));
@@ -1930,6 +1957,8 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { .name = "toggle-level-lock", .activate = on_toggle_level_lock },
         { .name = "add-level", .activate = on_add_level },
         { .name = "delete-level", .activate = on_delete_level },
+        { .name = "move-level-up", .activate = on_move_level_up },
+        { .name = "move-level-down", .activate = on_move_level_down },
         { .name = "delete-frame", .activate = on_delete_frame },
         { .name = "insert-frame", .activate = on_insert_frame },
         { .name = "mark-first", .activate = on_mark_first },
@@ -1948,6 +1977,8 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { "win.undo", { "<Control>z", NULL } },
         { "win.redo", { "<Control><Shift>z", "<Control>y", NULL } },
         { "win.delete-drawing", { "<Control>Delete", NULL } },
+        { "win.move-level-up", { "<Control>Page_Up", NULL } },
+        { "win.move-level-down", { "<Control>Page_Down", NULL } },
         { "win.delete-frame", { "Delete", "KP_Delete", NULL } },
         { "win.insert-frame", { "Insert", "KP_Insert", NULL } },
         { "win.mark-first", { "bracketleft", NULL } },
@@ -1986,7 +2017,9 @@ static void create_window(App *app, GtkApplication *gtk_app)
                                 "column on the exposure sheet\n"
                                 "Every level shows on the paper; you draw on the selected one\n"
                                 "Click a level's column, or press Page Up or Page Down, to "
-                                "select it");
+                                "select it\n"
+                                "Ctrl+Page Up and Ctrl+Page Down move it up or down the stack, "
+                                "in front of or behind the others");
     gtk_widget_set_can_focus(add_level_button, FALSE);
     g_signal_connect(add_level_button, "clicked", G_CALLBACK(on_add_level_clicked), app);
     gtk_header_bar_pack_start(GTK_HEADER_BAR(app->header), add_level_button);

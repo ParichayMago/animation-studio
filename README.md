@@ -25,6 +25,7 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | Click **Add Drawing**            | Add a blank drawing after this one      |
 | Click **Add Level**, or **Edit** → **Add Level** | Add a level above this one, with its own drawings and its own column on the sheet |
 | Click a level's name above the sheet, or a cell in its column; `Page Up` / `Page Down` | Pick the level above / below to draw on |
+| `Ctrl+Page Up` / `Ctrl+Page Down`, or **Edit** → **Move Level Up** / **Move Level Down** | Move the level you are on up or down the stack, in front of or behind its neighbour, with its column on the sheet |
 | **Edit** → **Delete Level**      | Delete the level you are on, with its drawings and column |
 | Click the eye in a level's header, or `H`, or **Edit** → **Hide or Show Level** | Hide the level you are on (or the one whose eye it is), or show it again |
 | `B`                              | Wash the background out to about a third while you draw, and bring it back for checking |
@@ -155,6 +156,15 @@ orange, the strip down the left shows its drawings, and the drawing number
 typed on the sheet, **Add Drawing**, `←` `→` and the rest of the keys above all
 work on it. A shot starts with one level, and the title bar says which level you
 are on once there are more.
+
+A level can be moved up or down the stack, with `Ctrl+Page Up` and `Ctrl+Page Down` or the **Edit**
+menu, to put what is on it in front of or behind the other levels: the ball that passes behind a
+tree goes in front of it by moving the ball's level up past the tree's. The level keeps its
+drawings, its column and the row the sheet is on, stays picked, and its column moves along the
+sheet with it. Levels are numbered from the bottom, so the moved level and the one it passed swap
+numbers. A hidden or locked level can be moved too, since only its place changes. At the top or
+bottom of the stack the move beeps and does nothing. It is one undo, and the order is saved with
+the shot.
 
 **Add Level** puts a new level above the one you are on, with one blank drawing
 shot on every frame of the sheet so far. That is how to draw a ground line once

@@ -861,6 +861,30 @@ static void test_rejects_bad_fills(void)
     g_free(text);
 }
 
+static void test_a_moved_level_is_saved_in_its_new_place(void)
+{
+    Shot *shot = shot_new();
+
+    shot_begin_stroke(shot, 1, 1);
+    shot_add_level(shot);
+    shot_begin_stroke(shot, 2, 2);
+    shot_begin_stroke(shot, 2, 2);
+    shot_select_level(shot, 0);
+    shot_move_level(shot, 1);
+    shot_reset_view(shot); /* a file opens on its first level */
+
+    char *text = shot_to_text(shot);
+    Shot *copy = shot_from_text(text, NULL);
+
+    g_assert_nonnull(copy);
+    assert_same_shot(shot, copy);
+    g_assert_cmpuint(((Drawing *)g_ptr_array_index(((Level *)g_ptr_array_index(copy->levels, 0))->drawings, 0))->strokes->len, ==, 2);
+    g_assert_cmpuint(((Drawing *)g_ptr_array_index(((Level *)g_ptr_array_index(copy->levels, 1))->drawings, 0))->strokes->len, ==, 1);
+    g_free(text);
+    shot_free(copy);
+    shot_free(shot);
+}
+
 static void test_save_and_load_file(void)
 {
     GError *error = NULL;
@@ -950,6 +974,7 @@ int main(int argc, char **argv)
     g_test_add_func("/shot-file/fills-format", test_fills_text_format);
     g_test_add_func("/shot-file/fills-versions", test_shots_without_fills_have_no_fill_lines_and_older_ones_open);
     g_test_add_func("/shot-file/bad-fills", test_rejects_bad_fills);
+    g_test_add_func("/shot-file/moved-level", test_a_moved_level_is_saved_in_its_new_place);
     g_test_add_func("/shot-file/crlf", test_crlf_and_trailing_blank_lines);
     g_test_add_func("/shot-file/bad-files", test_rejects_bad_files);
     g_test_add_func("/shot-file/newer-version", test_rejects_newer_version);

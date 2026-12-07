@@ -3525,6 +3525,189 @@ static void test_light_box_shows_over_the_colour_but_not_its_colours(void)
 }
 
 
+/* The level at index's first drawing has this many strokes: how the levels are told apart. */
+static guint level_tag(const Shot *shot, guint index)
+{
+    const Level *level = g_ptr_array_index(shot->levels, index);
+
+    return ((const Drawing *)g_ptr_array_index(level->drawings, 0))->strokes->len;
+}
+
+/* A shot of three levels, tagged 1, 2 and 3 from the bottom, with the middle one
+ * selected, two drawings in the top level and a different length of column in each. */
+static Shot *three_tagged_levels(void)
+{
+    Shot *shot = shot_new();
+
+    shot_begin_stroke(shot, 1, 1);
+    shot_add_level(shot);
+    shot_begin_stroke(shot, 2, 2);
+    shot_begin_stroke(shot, 2, 2);
+    shot_add_level(shot);
+    for (int i = 0; i < 3; i++)
+        shot_begin_stroke(shot, 3, 3);
+    shot_add_drawing(shot);
+    shot_select_level(shot, 1);
+    return shot;
+}
+
+static void test_a_level_moves_up_and_down_the_stack_with_its_column(void)
+{
+    Shot *shot = three_tagged_levels();
+    Level *middle = g_ptr_array_index(shot->levels, 1);
+    guint middle_frames = middle->frames->len;
+
+    g_assert_true(shot_can_move_level(shot, 1));
+    g_assert_true(shot_move_level(shot, 1));
+    g_assert_cmpuint(level_tag(shot, 0), ==, 1);
+    g_assert_cmpuint(level_tag(shot, 1), ==, 3);
+    g_assert_cmpuint(level_tag(shot, 2), ==, 2);
+    g_assert_true(g_ptr_array_index(shot->levels, 2) == middle);
+    g_assert_cmpuint(shot->level, ==, 2);
+    g_assert_true(shot->frames == middle->frames);
+    g_assert_cmpuint(shot->frames->len, ==, middle_frames);
+    g_assert_true(shot->drawings == middle->drawings);
+    g_assert_cmpuint(shot_level_count(shot), ==, 3);
+
+    /* It is at the top now. */
+    g_assert_false(shot_can_move_level(shot, 1));
+    g_assert_false(shot_move_level(shot, 1));
+    g_assert_cmpuint(level_tag(shot, 2), ==, 2);
+
+    g_assert_true(shot_move_level(shot, -1));
+    g_assert_true(shot_move_level(shot, -1));
+    g_assert_cmpuint(level_tag(shot, 0), ==, 2);
+    g_assert_cmpuint(level_tag(shot, 1), ==, 1);
+    g_assert_cmpuint(level_tag(shot, 2), ==, 3);
+    g_assert_cmpuint(shot->level, ==, 0);
+    g_assert_false(shot_can_move_level(shot, -1));
+    g_assert_false(shot_move_level(shot, -1));
+    g_assert_false(shot_move_level(shot, 0));
+    shot_free(shot);
+}
+
+static void test_moving_a_level_keeps_the_row_the_drawing_and_everything_on_it(void)
+{
+    Shot *shot = three_tagged_levels();
+
+    shot_select_level(shot, 2);
+    shot_select_frame(shot, 3);
+    shot_set_frame_drawing(shot, 3, 1);
+    shot_select_level(shot, 1);
+    shot_select_frame(shot, 1);
+    shot_mark_first(shot, 1);
+    shot_set_level_hidden(shot, 1, TRUE);
+    shot_set_level_locked(shot, 1, TRUE);
+    Level *moved = g_ptr_array_index(shot->levels, 1);
+
+    g_assert_true(shot_move_level(shot, 1)); /* locked and hidden can still be moved */
+    g_assert_true(moved->hidden);
+    g_assert_true(moved->locked);
+    g_assert_cmpuint(shot->frame, ==, 1);
+    g_assert_cmpint(shot->mark_first, ==, 1);
+    g_assert_cmpuint(level_tag(shot, 1), ==, 3);
+
+    /* The level it passed keeps its own drawings and column, and its own drawing 2. */
+    Level *top = g_ptr_array_index(shot->levels, 1);
+
+    g_assert_cmpuint(top->drawings->len, ==, 2);
+    g_assert_true(g_ptr_array_index(top->frames, 3) == g_ptr_array_index(top->drawings, 1));
+    shot_free(shot);
+}
+
+static void test_moving_a_level_can_be_undone_and_redone(void)
+{
+    Shot *shot = three_tagged_levels();
+    guint64 before = shot_edit_state(shot);
+
+    shot_move_level(shot, 1);
+    g_assert_cmpuint(shot_edit_state(shot), !=, before);
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(shot_edit_state(shot), ==, before);
+    g_assert_cmpuint(level_tag(shot, 1), ==, 2);
+    g_assert_cmpuint(level_tag(shot, 2), ==, 3);
+    g_assert_cmpuint(shot->level, ==, 1);
+
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(level_tag(shot, 1), ==, 3);
+    g_assert_cmpuint(level_tag(shot, 2), ==, 2);
+    g_assert_cmpuint(shot->level, ==, 2);
+
+    /* Undone while another level is selected, it still takes the moved one back
+     * and selects it. */
+    shot_select_level(shot, 0);
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(level_tag(shot, 1), ==, 2);
+    g_assert_cmpuint(level_tag(shot, 2), ==, 3);
+    g_assert_cmpuint(shot->level, ==, 1);
+    shot_free(shot);
+}
+
+static void test_moving_levels_undoes_in_order_with_other_edits(void)
+{
+    Shot *shot = three_tagged_levels();
+
+    shot_move_level(shot, 1);           /* tags 1 3 2, on the top */
+    shot_begin_stroke(shot, 9, 9);      /* tag 2 becomes 3 */
+    shot_move_level(shot, -1);          /* tags 1 3 3 with the first changed */
+    g_assert_cmpuint(level_tag(shot, 1), ==, 3);
+    g_assert_cmpuint(level_tag(shot, 2), ==, 3);
+    g_assert_cmpuint(shot->level, ==, 1);
+
+    shot_undo(shot);
+    g_assert_cmpuint(shot->level, ==, 2);
+    shot_undo(shot);
+    g_assert_cmpuint(level_tag(shot, 2), ==, 2);
+    shot_undo(shot);
+    g_assert_cmpuint(level_tag(shot, 1), ==, 2);
+    g_assert_cmpuint(level_tag(shot, 2), ==, 3);
+    while (shot_redo(shot))
+        ;
+    g_assert_cmpuint(shot->level, ==, 1);
+    g_assert_cmpuint(level_tag(shot, 2), ==, 3);
+    shot_free(shot);
+}
+
+static void test_a_level_moved_in_front_is_painted_over_the_other(void)
+{
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1648, 1248);
+    PaperRect rect = paper_rect_fit(1648, 1248);
+    Shot *shot = shot_new();
+
+    /* The ball, a vertical line, on level 1; the tree, painted green, on level 2. */
+    draw_line(shot_current_drawing(shot), 600, 0, 600, PAPER_HEIGHT);
+    shot_add_level(shot);
+    draw_square(shot, 400, 300, 800, 700);
+    shot_fill(shot, (Point){ 500, 500 }, 0x43a047, 0);
+
+    int x = (int)(rect.x + 600);
+    int y = (int)(rect.y + 500);
+    cairo_t *cr = cairo_create(surface);
+
+    render_shot(cr, &rect, shot, TRUE, NULL, 1.0);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    g_assert_cmpuint(pixel_at(surface, x, y), ==, 0x43a047); /* behind the tree */
+
+    shot_select_level(shot, 0);
+    g_assert_true(shot_move_level(shot, 1));
+    cr = cairo_create(surface);
+    render_shot(cr, &rect, shot, TRUE, NULL, 1.0);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    g_assert_cmpint(brightness(pixel_at(surface, x, y)), <, 120); /* in front now */
+    g_assert_cmpuint(pixel_at(surface, x + 50, y), ==, 0x43a047);
+
+    shot_undo(shot);
+    cr = cairo_create(surface);
+    render_shot(cr, &rect, shot, TRUE, NULL, 1.0);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    g_assert_cmpuint(pixel_at(surface, x, y), ==, 0x43a047);
+    cairo_surface_destroy(surface);
+    shot_free(shot);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -3678,6 +3861,12 @@ int main(int argc, char **argv)
     g_test_add_func("/fill/eraser", test_the_eraser_leaves_fills_alone);
     g_test_add_func("/fill/render", test_fill_is_painted_under_the_pencil);
     g_test_add_func("/fill/light-box", test_light_box_shows_over_the_colour_but_not_its_colours);
+
+    g_test_add_func("/move-level/up-and-down", test_a_level_moves_up_and_down_the_stack_with_its_column);
+    g_test_add_func("/move-level/keeps-state", test_moving_a_level_keeps_the_row_the_drawing_and_everything_on_it);
+    g_test_add_func("/move-level/undo", test_moving_a_level_can_be_undone_and_redone);
+    g_test_add_func("/move-level/undo-order", test_moving_levels_undoes_in_order_with_other_edits);
+    g_test_add_func("/move-level/render", test_a_level_moved_in_front_is_painted_over_the_other);
 
     return g_test_run();
 }

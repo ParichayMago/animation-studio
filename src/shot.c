@@ -19,20 +19,23 @@ typedef enum {
     EDIT_SET_LEVEL_LOCKED,
     EDIT_ERASE,
     EDIT_ADD_FILL,
+    EDIT_MOVE_LEVEL,
 } EditKind;
 
 /* Edits to the shot as a whole rather than to the selected level. */
 static gboolean edit_is_shot_wide(EditKind kind)
 {
     return kind == EDIT_ADD_LEVEL || kind == EDIT_DELETE_LEVEL || kind == EDIT_SET_BACKGROUND ||
-           kind == EDIT_SET_LEVEL_HIDDEN || kind == EDIT_SET_LEVEL_LOCKED;
+           kind == EDIT_SET_LEVEL_HIDDEN || kind == EDIT_SET_LEVEL_LOCKED ||
+           kind == EDIT_MOVE_LEVEL;
 }
 
 typedef struct {
     EditKind kind;
     /* The level the edit is to; for adding or deleting a level, the index of
-     * the level added or deleted. */
+     * the level added or deleted; for moving one, the index it moved from. */
     guint level;
+    guint moved_to; /* for moving a level, the index it moved to */
     guint drawing; /* index of the drawing added or deleted, or given the stroke */
     guint64 id;
     /* The stroke, drawing or level that is out of the shot while it is in this
@@ -601,6 +604,37 @@ static void put_level(Shot *shot, guint index, Level *level)
     g_ptr_array_insert(shot->levels, (gint)index, level);
     view_level(shot, index);
     follow_row(shot);
+}
+
+/* Moves the level at from to index to, keeping it selected, on the same row of
+ * the sheet. */
+static void move_level(Shot *shot, guint from, guint to)
+{
+    save_view(shot);
+    Level *level = g_ptr_array_steal_index(shot->levels, from);
+
+    g_ptr_array_insert(shot->levels, (gint)to, level);
+    view_level(shot, to);
+    follow_row(shot);
+}
+
+gboolean shot_can_move_level(const Shot *shot, int delta)
+{
+    gint64 to = (gint64)shot->level + delta;
+
+    return delta != 0 && to >= 0 && to < (gint64)shot->levels->len;
+}
+
+gboolean shot_move_level(Shot *shot, int delta)
+{
+    if (!shot_can_move_level(shot, delta))
+        return FALSE;
+    guint from = shot->level;
+    guint to = (guint)((gint64)from + delta);
+
+    move_level(shot, from, to);
+    record_edit(shot, (Edit){ .kind = EDIT_MOVE_LEVEL, .level = from, .moved_to = to });
+    return TRUE;
 }
 
 Level *shot_add_level(Shot *shot)
@@ -1175,6 +1209,9 @@ static gboolean undo_one(Shot *shot)
     case EDIT_SET_LEVEL_LOCKED:
         flip_flag(shot, &edit);
         break;
+    case EDIT_MOVE_LEVEL:
+        move_level(shot, edit.moved_to, edit.level);
+        break;
     case EDIT_ADD_LEVEL:
         edit.removed = take_level(shot, edit.level, edit.level - 1);
         break;
@@ -1250,6 +1287,9 @@ static void redo_one(Shot *shot)
     case EDIT_SET_LEVEL_HIDDEN:
     case EDIT_SET_LEVEL_LOCKED:
         flip_flag(shot, &edit);
+        break;
+    case EDIT_MOVE_LEVEL:
+        move_level(shot, edit.level, edit.moved_to);
         break;
     case EDIT_ADD_LEVEL:
         put_level(shot, edit.level, edit.removed);
