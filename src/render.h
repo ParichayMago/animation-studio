@@ -52,9 +52,11 @@ void render_thumbnail(cairo_t *cr, const PaperRect *rect, const Drawing *drawing
 /* The grey of the desk the paper lies on. */
 #define DESK_RGB 0.33, 0.34, 0.36
 
-/* Paints one pencil segment, in paper units, onto an already-rendered sheet.
+/* Paints one pencil segment, in paper units and the colour rgb (0xRRGGBB), onto an
+ * already-rendered sheet.
  * Use it to extend a stroke as it is drawn without repainting the rest. */
-void render_pencil_segment(cairo_t *cr, const PaperRect *rect, Point from, Point to);
+void render_pencil_segment(cairo_t *cr, const PaperRect *rect, Point from, Point to,
+                           guint32 rgb);
 
 /* Area pixels a segment can touch, for limiting redraws. */
 void pencil_segment_extent(const PaperRect *rect, Point from, Point to,

@@ -434,7 +434,7 @@ static void test_render_draws_pencil_on_paper(void)
     /* A segment painted afterwards lands where the full render would put it. */
     Point a = { PAPER_WIDTH / 2, 0 }, b = { PAPER_WIDTH / 2, PAPER_HEIGHT };
     cr = cairo_create(surface);
-    render_pencil_segment(cr, &rect, a, b);
+    render_pencil_segment(cr, &rect, a, b, PENCIL_RGB);
     cairo_destroy(cr);
     cairo_surface_flush(surface);
     g_assert_cmpint(brightness(pixel_at(surface, mid_x, (int)rect.y + 10)), <, 160);
@@ -3708,6 +3708,113 @@ static void test_a_level_moved_in_front_is_painted_over_the_other(void)
     shot_free(shot);
 }
 
+static void test_strokes_start_in_the_usual_pencil_colour(void)
+{
+    Shot *shot = shot_new();
+
+    g_assert_cmpuint(shot_begin_stroke(shot, 1, 1)->rgb, ==, PENCIL_RGB);
+    g_assert_cmpuint(drawing_begin_stroke(shot_current_drawing(shot), 2, 2)->rgb, ==, PENCIL_RGB);
+    shot_free(shot);
+}
+
+static void test_each_stroke_is_painted_in_its_own_colour(void)
+{
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1648, 1248);
+    PaperRect rect = paper_rect_fit(1648, 1248);
+    Shot *shot = shot_new();
+    Stroke *blue = shot_begin_stroke(shot, 200, 300);
+
+    blue->rgb = 0x1e88e5;
+    stroke_add_point(blue, 1400, 300);
+    Stroke *black = shot_begin_stroke(shot, 200, 305); /* over the top, a little lower */
+
+    black->rgb = 0x000000;
+    stroke_add_point(black, 1400, 305);
+    draw_line(shot_current_drawing(shot), 200, 900, 1400, 900);
+
+    cairo_t *cr = cairo_create(surface);
+    render_shot(cr, &rect, shot, TRUE, NULL, 1.0);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    g_assert_cmpuint(pixel_at(surface, (int)(rect.x + 800), (int)(rect.y + 299)), ==, 0x1e88e5);
+    g_assert_cmpuint(pixel_at(surface, (int)(rect.x + 800), (int)(rect.y + 304)), ==, 0x000000);
+    g_assert_cmpuint(pixel_at(surface, (int)(rect.x + 800), (int)(rect.y + 900)), ==, PENCIL_RGB);
+
+    /* The strip's little picture keeps the colours. */
+    PaperRect thumb = paper_rect_place(0, 0, 400);
+    cairo_surface_t *small = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 400, 300);
+
+    Shot *lone = shot_new();
+    Stroke *line = shot_begin_stroke(lone, 200, 602);
+
+    line->rgb = 0x1e88e5;
+    stroke_add_point(line, 1400, 602);
+    cr = cairo_create(small);
+    render_thumbnail(cr, &thumb, shot_current_drawing(lone));
+    cairo_destroy(cr);
+    cairo_surface_flush(small);
+    g_assert_cmpuint(pixel_at(small, 200, 150), ==, 0x1e88e5);
+    cairo_surface_destroy(small);
+    shot_free(lone);
+
+    /* Drawn as it is being dragged. */
+    cr = cairo_create(surface);
+    render_pencil_segment(cr, &rect, (Point){ 200, 600 }, (Point){ 1400, 600 }, 0x8e24aa);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    g_assert_cmpuint(pixel_at(surface, (int)(rect.x + 800), (int)(rect.y + 600)), ==, 0x8e24aa);
+    cairo_surface_destroy(surface);
+    shot_free(shot);
+}
+
+static void test_the_light_box_tints_strokes_whatever_their_colour(void)
+{
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1648, 1248);
+    PaperRect rect = paper_rect_fit(1648, 1248);
+    Shot *shot = shot_on_twos(2);
+    Stroke *blue = shot_begin_stroke(shot, 200, 300);
+
+    blue->rgb = 0x1e88e5;
+    stroke_add_point(blue, 1400, 300);
+    shot_go_to(shot, 1);
+
+    cairo_t *cr = cairo_create(surface);
+    render_shot(cr, &rect, shot, TRUE, NULL, 1.0);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+
+    guint32 ghost = pixel_at(surface, (int)(rect.x + 800), (int)(rect.y + 300));
+
+    g_assert_cmpuint(ghost, !=, 0x1e88e5);
+    g_assert_cmpint((int)((ghost >> 16) & 0xff), >, (int)(ghost & 0xff)); /* red, not blue */
+    cairo_surface_destroy(surface);
+    shot_free(shot);
+}
+
+static void test_the_eraser_keeps_the_colour_of_what_is_left(void)
+{
+    Shot *shot = shot_new();
+    Stroke *line = shot_begin_stroke(shot, 0, 0);
+
+    line->rgb = 0x1e88e5;
+    for (int x = 10; x <= 100; x += 10)
+        stroke_add_point(line, x, 0);
+    shot_begin_stroke(shot, 0, 50); /* a usual pencil line beside it */
+    shot_begin_erase(shot);
+    g_assert_true(shot_erase(shot, (Point){ 50, 0 }, (Point){ 50, 0 }, 5));
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 3);
+    g_assert_cmpuint(stroke_at(shot, 0)->rgb, ==, 0x1e88e5);
+    g_assert_cmpuint(stroke_at(shot, 1)->rgb, ==, 0x1e88e5);
+    g_assert_cmpuint(stroke_at(shot, 2)->rgb, ==, PENCIL_RGB);
+
+    shot_undo(shot);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 2);
+    g_assert_cmpuint(stroke_at(shot, 0)->rgb, ==, 0x1e88e5);
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(stroke_at(shot, 1)->rgb, ==, 0x1e88e5);
+    shot_free(shot);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -3867,6 +3974,11 @@ int main(int argc, char **argv)
     g_test_add_func("/move-level/undo", test_moving_a_level_can_be_undone_and_redone);
     g_test_add_func("/move-level/undo-order", test_moving_levels_undoes_in_order_with_other_edits);
     g_test_add_func("/move-level/render", test_a_level_moved_in_front_is_painted_over_the_other);
+
+    g_test_add_func("/colour/default", test_strokes_start_in_the_usual_pencil_colour);
+    g_test_add_func("/colour/render", test_each_stroke_is_painted_in_its_own_colour);
+    g_test_add_func("/colour/light-box", test_the_light_box_tints_strokes_whatever_their_colour);
+    g_test_add_func("/colour/eraser", test_the_eraser_keeps_the_colour_of_what_is_left);
 
     return g_test_run();
 }

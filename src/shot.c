@@ -930,7 +930,7 @@ static gboolean stroke_touched(const Stroke *stroke, const Eraser *e)
     return FALSE;
 }
 
-static void add_piece(GPtrArray *pieces, GArray **points)
+static void add_piece(GPtrArray *pieces, GArray **points, guint32 rgb)
 {
     if ((*points)->len < 2) {
         g_array_free(*points, TRUE);
@@ -938,6 +938,7 @@ static void add_piece(GPtrArray *pieces, GArray **points)
         Stroke *piece = g_new0(Stroke, 1);
 
         piece->points = *points;
+        piece->rgb = rgb;
         g_ptr_array_add(pieces, piece);
     }
     *points = NULL;
@@ -979,11 +980,11 @@ static void stroke_erase(const Stroke *stroke, const Eraser *e, GPtrArray *piece
                 Point edge = lerp(a, b, t0);
                 g_array_append_val(cur, edge);
             }
-            add_piece(pieces, &cur);
+            add_piece(pieces, &cur, stroke->rgb);
         } else if (cut) {
             Point in = lerp(a, b, t0);
             g_array_append_val(cur, in);
-            add_piece(pieces, &cur);
+            add_piece(pieces, &cur, stroke->rgb);
             cur = new_piece(lerp(a, b, t1));
             g_array_append_val(cur, b);
         } else {
@@ -992,13 +993,14 @@ static void stroke_erase(const Stroke *stroke, const Eraser *e, GPtrArray *piece
         a_covered = b_covered;
     }
     if (cur != NULL)
-        add_piece(pieces, &cur);
+        add_piece(pieces, &cur, stroke->rgb);
 }
 
 static Stroke *stroke_copy(const Stroke *stroke)
 {
     Stroke *copy = g_new0(Stroke, 1);
 
+    copy->rgb = stroke->rgb;
     copy->points = g_array_sized_new(FALSE, FALSE, sizeof(Point), stroke->points->len);
     g_array_append_vals(copy->points, stroke->points->data, stroke->points->len);
     return copy;
@@ -1351,6 +1353,7 @@ gboolean shot_step(Shot *shot, int delta)
 Stroke *drawing_begin_stroke(Drawing *drawing, double x, double y)
 {
     Stroke *stroke = g_new0(Stroke, 1);
+    stroke->rgb = PENCIL_RGB;
     stroke->points = g_array_new(FALSE, FALSE, sizeof(Point));
     stroke_add_point(stroke, x, y);
     g_ptr_array_add(drawing->strokes, stroke);

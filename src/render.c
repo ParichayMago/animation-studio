@@ -52,21 +52,31 @@ static void enter_paper(cairo_t *cr, const PaperRect *rect)
     cairo_scale(cr, rect->scale, rect->scale);
 }
 
+static void set_colour(cairo_t *cr, guint32 rgb)
+{
+    cairo_set_source_rgb(cr, ((rgb >> 16) & 0xff) / 255.0, ((rgb >> 8) & 0xff) / 255.0,
+                         (rgb & 0xff) / 255.0);
+}
+
 static void set_pencil(cairo_t *cr)
 {
-    cairo_set_source_rgb(cr, 0.24, 0.24, 0.27);
+    set_colour(cr, PENCIL_RGB);
     cairo_set_line_width(cr, PENCIL_WIDTH);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 }
 
-static void render_stroke(cairo_t *cr, const Stroke *stroke)
+/* With own_colour each stroke is painted in its colour, otherwise in whatever the
+ * source is. */
+static void render_stroke(cairo_t *cr, const Stroke *stroke, gboolean own_colour)
 {
     const Point *pts = (const Point *)stroke->points->data;
     guint n = stroke->points->len;
 
     if (n == 0)
         return;
+    if (own_colour)
+        set_colour(cr, stroke->rgb);
     cairo_move_to(cr, pts[0].x, pts[0].y);
     if (n == 1)
         cairo_line_to(cr, pts[0].x, pts[0].y); /* a round-capped dot */
@@ -75,10 +85,10 @@ static void render_stroke(cairo_t *cr, const Stroke *stroke)
     cairo_stroke(cr);
 }
 
-static void render_strokes(cairo_t *cr, const Drawing *drawing)
+static void render_strokes(cairo_t *cr, const Drawing *drawing, gboolean own_colour)
 {
     for (guint i = 0; i < drawing->strokes->len; i++)
-        render_stroke(cr, g_ptr_array_index(drawing->strokes, i));
+        render_stroke(cr, g_ptr_array_index(drawing->strokes, i), own_colour);
 }
 
 static void render_fills(cairo_t *cr, const Drawing *drawing)
@@ -88,8 +98,7 @@ static void render_fills(cairo_t *cr, const Drawing *drawing)
     for (guint f = 0; f < drawing->fills->len; f++) {
         const Fill *fill = g_ptr_array_index(drawing->fills, f);
 
-        cairo_set_source_rgb(cr, ((fill->rgb >> 16) & 0xff) / 255.0,
-                             ((fill->rgb >> 8) & 0xff) / 255.0, (fill->rgb & 0xff) / 255.0);
+        set_colour(cr, fill->rgb);
         for (guint l = 0; l < fill->loops->len; l++) {
             const GArray *loop = g_ptr_array_index(fill->loops, l);
             const Point *pts = (const Point *)loop->data;
@@ -113,7 +122,7 @@ static void render_light_box_drawing(cairo_t *cr, const Drawing *drawing, const 
     cairo_push_group(cr);
     set_pencil(cr);
     cairo_set_source_rgb(cr, tint[0], tint[1], tint[2]);
-    render_strokes(cr, drawing);
+    render_strokes(cr, drawing, FALSE);
     cairo_pop_group_to_source(cr);
     cairo_paint_with_alpha(cr, LIGHT_BOX_ALPHA);
 }
@@ -142,7 +151,7 @@ static void render_level(cairo_t *cr, const Drawing *drawing, const Drawing *bef
     render_light_box_drawing(cr, after, AFTER_TINT);
     set_pencil(cr);
     if (drawing != NULL)
-        render_strokes(cr, drawing);
+        render_strokes(cr, drawing, TRUE);
 }
 
 void render_sheet(cairo_t *cr, const PaperRect *rect, const Drawing *drawing,
@@ -214,15 +223,17 @@ void render_thumbnail(cairo_t *cr, const PaperRect *rect, const Drawing *drawing
     set_pencil(cr);
     /* At this size a true-to-scale pencil line would be too thin to see. */
     cairo_set_line_width(cr, MAX(PENCIL_WIDTH, THUMBNAIL_MIN_LINE / rect->scale));
-    render_strokes(cr, drawing);
+    render_strokes(cr, drawing, TRUE);
     cairo_restore(cr);
 }
 
-void render_pencil_segment(cairo_t *cr, const PaperRect *rect, Point from, Point to)
+void render_pencil_segment(cairo_t *cr, const PaperRect *rect, Point from, Point to,
+                           guint32 rgb)
 {
     cairo_save(cr);
     enter_paper(cr, rect);
     set_pencil(cr);
+    set_colour(cr, rgb);
     cairo_move_to(cr, from.x, from.y);
     cairo_line_to(cr, to.x, to.y);
     cairo_stroke(cr);

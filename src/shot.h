@@ -13,8 +13,13 @@ typedef struct {
     double y;
 } Point;
 
+/* The colour pencil lines were drawn in before there was a choice, and still are
+ * unless the stroke says otherwise. */
+#define PENCIL_RGB 0x3d3d45
+
 typedef struct {
     GArray *points; /* of Point */
+    guint32 rgb;    /* 0xRRGGBB; PENCIL_RGB until set */
 } Stroke;
 
 /* Every drawing is shot for two frames when it is added: on twos. */
@@ -256,7 +261,8 @@ gboolean shot_play_range(const Shot *shot, guint *first, guint *last);
  * as when a shot is opened. */
 void shot_reset_view(Shot *shot);
 
-/* Starts a stroke on the current drawing. Can be undone; points added to the
+/* Starts a stroke on the current drawing, in PENCIL_RGB; set its rgb before it is
+ * painted to draw in another colour. Can be undone; points added to the
  * stroke later are undone with it. Returns NULL, doing nothing, if the level is
  * locked. */
 Stroke *shot_begin_stroke(Shot *shot, double x, double y);

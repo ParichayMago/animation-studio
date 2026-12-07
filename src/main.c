@@ -12,7 +12,7 @@ typedef enum {
     TOOL_FILL,
 } Tool;
 
-/* The colours a fill can be poured in, 0xRRGGBB. */
+/* The colours the pencil draws in and fills are poured in, 0xRRGGBB. */
 static const struct {
     const char *name;
     guint32 rgb;
@@ -29,6 +29,7 @@ static const struct {
     { "Black", 0x212121 },
 };
 #define PALETTE_SIZE G_N_ELEMENTS(PALETTE)
+#define PALETTE_BLACK 9 /* the colour the pencil starts on */
 
 /* A line that stops this many screen pixels short of another, or fewer, counts as
  * meeting it when filling. */
@@ -62,7 +63,7 @@ typedef struct {
     GtkWidget *pencil_button;
     GtkWidget *eraser_button;
     GtkWidget *fill_button;
-    guint colour;                      /* index into PALETTE of the colour fills are poured in */
+    guint colour;                      /* index into PALETTE of the colour the pencil draws in and fills are poured in */
     GtkWidget *swatches[PALETTE_SIZE]; /* one radio button for each colour */
     gboolean erasing;       /* the eraser is being dragged with the button down */
     Point erase_last;       /* where it was last, in paper units */
@@ -511,12 +512,14 @@ static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
     }
 
     app->stroke = shot_begin_stroke(app->shot, px, py);
+    if (app->stroke != NULL)
+        app->stroke->rgb = PALETTE[app->colour].rgb;
     update_title(app);
 
     Point p = { px, py };
     if (app->cache_valid) {
         cairo_t *cr = cairo_create(app->sheet_cache);
-        render_pencil_segment(cr, &rect, p, p);
+        render_pencil_segment(cr, &rect, p, p, PALETTE[app->colour].rgb);
         cairo_destroy(cr);
     }
     int x, y, w, h;
@@ -566,7 +569,7 @@ static gboolean on_canvas_motion(GtkWidget *widget, GdkEventMotion *event,
         return TRUE;
     }
     cairo_t *cr = cairo_create(app->sheet_cache);
-    render_pencil_segment(cr, &rect, from, to);
+    render_pencil_segment(cr, &rect, from, to, app->stroke->rgb);
     cairo_destroy(cr);
 
     int x, y, w, h;
@@ -1707,9 +1710,9 @@ static void on_swatch_toggled(GtkToggleButton *button, gpointer user_data)
         if (gtk_toggle_button_get_active(button) && app->swatches[i] == GTK_WIDGET(button))
             app->colour = i;
     }
-    /* A colour is only any use to the fill. */
-    if (gtk_toggle_button_get_active(button))
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->fill_button), TRUE);
+    /* The eraser has no use for a colour, so picking one goes back to drawing. */
+    if (gtk_toggle_button_get_active(button) && app->tool == TOOL_ERASER)
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->pencil_button), TRUE);
 }
 
 static gboolean on_swatch_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data)
@@ -1926,7 +1929,10 @@ static GtkWidget *palette_bar(App *app)
         app->swatches[i] = button;
         gtk_toggle_button_set_mode(GTK_TOGGLE_BUTTON(button), FALSE);
         gtk_widget_set_can_focus(button, FALSE);
-        gtk_widget_set_tooltip_text(button, PALETTE[i].name);
+        char *tip = g_strdup_printf("%s\nThe pencil draws in the picked colour, and Fill pours it "
+                                    "into the closed shape you click", PALETTE[i].name);
+        gtk_widget_set_tooltip_text(button, tip);
+        g_free(tip);
         gtk_widget_set_size_request(swatch, 26, 22);
         g_object_set_data(G_OBJECT(swatch), "colour", GUINT_TO_POINTER(i));
         g_signal_connect(swatch, "draw", G_CALLBACK(on_swatch_draw), app);
@@ -2204,6 +2210,7 @@ int main(int argc, char **argv)
     App app = { 0 };
     app.shot = shot_new();
     app.light_box = TRUE;
+    app.colour = PALETTE_BLACK;
     app.step = 2;
 
     /* Each run is its own process with its own window and shot. */

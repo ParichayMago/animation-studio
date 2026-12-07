@@ -18,9 +18,9 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 
 | Do this                          | To                                      |
 | -------------------------------- | --------------------------------------- |
-| Drag with the left mouse button  | Draw in pencil on the sheet, or rub out lines with the eraser |
+| Drag with the left mouse button  | Draw in pencil on the sheet, in the colour picked under it, or rub out lines with the eraser |
 | **Pencil** / **Eraser** / **Fill** in the title bar, or `E` / `F` | Switch between drawing, erasing and filling with colour |
-| Click a colour under the paper     | Pick the colour fills are poured in (and switch to **Fill**) |
+| Click a colour under the paper     | Pick the colour the pencil draws in and fills are poured in |
 | Click inside a closed shape with **Fill** | Pour the picked colour into it, under the lines |
 | Click **Add Drawing**            | Add a blank drawing after this one      |
 | Click **Add Level**, or **Edit** → **Add Level** | Add a level above this one, with its own drawings and its own column on the sheet |
@@ -125,8 +125,16 @@ you are on: other drawings and levels are left alone, and the light box and the
 background can't be rubbed out. A hidden or locked level can't be erased on, as with the
 pencil, and beeps. One drag is one undo. `E` again goes back to the pencil.
 
-The ten colours under the paper are the palette. Picking one switches to **Fill** (or press
-`F`), and clicking inside a shape the pencil lines close pours that colour into it. The colour
+The ten colours under the paper are the palette, and the one picked, black to start with, is
+the colour the pencil draws in, so a rough can go down in blue and be cleaned up over it in black.
+Each line keeps the colour it was drawn in, whatever is picked afterwards; the eraser keeps the
+colour of what it leaves, and the strip's pictures and playback show the colours. The light box
+tints the drawings either side red and green whatever colour their lines are, so they can still
+be told apart. Lines in shots saved before there were colours keep the slightly lighter grey they
+were drawn in. Picking a colour while the eraser is on goes back to the pencil. For colouring in,
+switch to **Fill** (or press `F`),
+and clicking inside a shape the pencil lines close pours the picked colour into it. Every line
+counts as a wall of the shape whatever its colour, so a blue rough inside the shape divides it. The colour
 fills the whole shape, to the middle of the lines around it, and sits under the pencil lines, so
 the lines stay on top whatever the colour. A line that stops short of another, such as the
 walls of a house a few pixels above the ground line, counts as meeting it if the gap is about ten
@@ -142,7 +150,7 @@ drawing alone. Clicking on a line itself beeps and does nothing, as it does on a
 level. Filling a shape again paints the new colour over the old, one undo each. The eraser rubs
 out lines only, so colour stays where it was poured. The strip's pictures and playback show the
 colour; the light box shows only lines, so the colour of the drawings either side doesn't get in
-the way. The picked colour isn't saved with the shot, but the colour poured is.
+the way. The picked colour isn't saved with the shot, but the colours of the lines and fills are.
 
 Undo and redo take you to the drawing they change, so you can see what went
 away or came back. Undo goes back as far as when the shot was opened; drawing

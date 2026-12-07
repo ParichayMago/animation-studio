@@ -83,6 +83,7 @@ static void assert_same_shot(const Shot *a, const Shot *b)
         for (guint s = 0; s < da->strokes->len; s++) {
             const Stroke *sa = g_ptr_array_index(da->strokes, s);
             const Stroke *sb = g_ptr_array_index(db->strokes, s);
+            g_assert_cmpuint(sa->rgb, ==, sb->rgb);
             g_assert_cmpuint(sa->points->len, ==, sb->points->len);
             for (guint p = 0; p < sa->points->len; p++) {
                 Point pa = g_array_index(sa->points, Point, p);
@@ -128,7 +129,7 @@ static void test_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 8\n"
+                    "animation-studio-shot 9\n"
                     "levels 1\n"
                     "level 1 drawings 2\n"
                     "drawing 1 strokes 1\n"
@@ -325,7 +326,7 @@ static void test_levels_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 8\n"
+                    "animation-studio-shot 9\n"
                     "levels 2\n"
                     "level 1 drawings 1\n"
                     "drawing 1 strokes 1\n"
@@ -420,7 +421,7 @@ static void test_the_background_is_remembered(void)
 
     shot_set_background(shot, "pictures/field one.png");
     char *text = shot_to_text(shot);
-    g_assert_true(g_str_has_prefix(text, "animation-studio-shot 8\nbackground pictures/field one.png\nlevels 1\n"));
+    g_assert_true(g_str_has_prefix(text, "animation-studio-shot 9\nbackground pictures/field one.png\nlevels 1\n"));
 
     GError *error = NULL;
     Shot *copy = shot_from_text(text, &error);
@@ -725,7 +726,7 @@ static void test_rejects_bad_frames(void)
 static void test_rejects_newer_version(void)
 {
     GError *error = NULL;
-    Shot *shot = shot_from_text("animation-studio-shot 9\ndrawings 1\n", &error);
+    Shot *shot = shot_from_text("animation-studio-shot 10\ndrawings 1\n", &error);
 
     g_assert_null(shot);
     g_assert_error(error, SHOT_FILE_ERROR, SHOT_FILE_ERROR_NEWER_VERSION);
@@ -787,7 +788,7 @@ static void test_fills_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 8\n"
+                    "animation-studio-shot 9\n"
                     "levels 1\n"
                     "level 1 drawings 1\n"
                     "drawing 1 strokes 0\n"
@@ -885,6 +886,69 @@ static void test_a_moved_level_is_saved_in_its_new_place(void)
     shot_free(shot);
 }
 
+static void test_stroke_colours_round_trip(void)
+{
+    Shot *shot = shot_new();
+    Stroke *blue = shot_begin_stroke(shot, 1, 2);
+
+    blue->rgb = 0x1e88e5;
+    stroke_add_point(blue, 3, 4);
+    Stroke *plain = shot_begin_stroke(shot, 5, 6);
+    stroke_add_point(plain, 7, 8);
+    Stroke *black = shot_begin_stroke(shot, 9, 10);
+
+    black->rgb = 0x000000;
+    char *text = shot_to_text(shot);
+
+    g_assert_nonnull(strstr(text, "stroke 1 points 2 colour 1e88e5\n"));
+    g_assert_nonnull(strstr(text, "stroke 2 points 2\n"));
+    g_assert_nonnull(strstr(text, "stroke 3 points 1 colour 000000\n"));
+
+    GError *error = NULL;
+    Shot *copy = shot_from_text(text, &error);
+
+    g_assert_no_error(error);
+    g_assert_nonnull(copy);
+    assert_same_shot(shot, copy);
+    g_assert_cmpuint(((Stroke *)g_ptr_array_index(shot_current_drawing(copy)->strokes, 0))->rgb, ==, 0x1e88e5);
+    g_assert_cmpuint(((Stroke *)g_ptr_array_index(shot_current_drawing(copy)->strokes, 1))->rgb, ==, PENCIL_RGB);
+    g_assert_cmpuint(((Stroke *)g_ptr_array_index(shot_current_drawing(copy)->strokes, 2))->rgb, ==, 0);
+    g_free(text);
+    shot_free(copy);
+    shot_free(shot);
+}
+
+static void test_older_shots_open_with_the_usual_pencil_and_reject_colours_they_never_had(void)
+{
+    Shot *shot = shot_from_text("animation-studio-shot 8\nlevels 1\nlevel 1 drawings 1\n"
+                                "drawing 1 strokes 1\nstroke 1 points 1\n5 5\nframes 1\n1\n", NULL);
+
+    g_assert_nonnull(shot);
+    g_assert_cmpuint(((Stroke *)g_ptr_array_index(shot_current_drawing(shot)->strokes, 0))->rgb, ==, PENCIL_RGB);
+    shot_free(shot);
+
+    expect_invalid("animation-studio-shot 8\nlevels 1\nlevel 1 drawings 1\n"
+                   "drawing 1 strokes 1\nstroke 1 points 1 colour 1e88e5\n5 5\nframes 1\n1\n",
+                   "Line 5");
+}
+
+static void test_rejects_bad_stroke_colours(void)
+{
+    const char *head = "animation-studio-shot 9\nlevels 1\nlevel 1 drawings 1\ndrawing 1 strokes 1\n";
+    const char *bad[] = { "stroke 1 points 1 colour 1e88e\n", "stroke 1 points 1 colour 1e88e55\n",
+                          "stroke 1 points 1 colour 1E88E5\n", "stroke 1 points 1 colour red\n",
+                          "stroke 1 points 1 colour\n", "stroke 1 points 1 colour 1e88e5 \n",
+                          "stroke 1 points 1 1e88e5\n", "stroke 1 points 1colour 1e88e5\n",
+                          "stroke 1 points 1 colour 1e88e5 extra\n" };
+
+    for (gsize i = 0; i < G_N_ELEMENTS(bad); i++) {
+        char *text = g_strconcat(head, bad[i], "5 5\nframes 1\n1\n", NULL);
+
+        expect_invalid(text, "Line 5");
+        g_free(text);
+    }
+}
+
 static void test_save_and_load_file(void)
 {
     GError *error = NULL;
@@ -975,6 +1039,9 @@ int main(int argc, char **argv)
     g_test_add_func("/shot-file/fills-versions", test_shots_without_fills_have_no_fill_lines_and_older_ones_open);
     g_test_add_func("/shot-file/bad-fills", test_rejects_bad_fills);
     g_test_add_func("/shot-file/moved-level", test_a_moved_level_is_saved_in_its_new_place);
+    g_test_add_func("/shot-file/stroke-colours", test_stroke_colours_round_trip);
+    g_test_add_func("/shot-file/stroke-colours-older", test_older_shots_open_with_the_usual_pencil_and_reject_colours_they_never_had);
+    g_test_add_func("/shot-file/bad-stroke-colours", test_rejects_bad_stroke_colours);
     g_test_add_func("/shot-file/crlf", test_crlf_and_trailing_blank_lines);
     g_test_add_func("/shot-file/bad-files", test_rejects_bad_files);
     g_test_add_func("/shot-file/newer-version", test_rejects_newer_version);

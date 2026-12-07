@@ -5,7 +5,7 @@
 #include <string.h>
 
 #define MAGIC "animation-studio-shot"
-#define VERSION 8
+#define VERSION 9
 
 /* Shots of format 2 gave every drawing a single run of frames, up to this long. */
 #define V2_MAX_HOLD 99
@@ -52,7 +52,10 @@ static char *shot_text(const Shot *shot, const char *dir)
             g_string_append_printf(out, "drawing %u strokes %u\n", d + 1, drawing->strokes->len);
             for (guint s = 0; s < drawing->strokes->len; s++) {
                 const Stroke *stroke = g_ptr_array_index(drawing->strokes, s);
-                g_string_append_printf(out, "stroke %u points %u\n", s + 1, stroke->points->len);
+                g_string_append_printf(out, "stroke %u points %u", s + 1, stroke->points->len);
+                if (stroke->rgb != PENCIL_RGB)
+                    g_string_append_printf(out, " colour %06x", stroke->rgb);
+                g_string_append_c(out, '\n');
                 for (guint p = 0; p < stroke->points->len; p++) {
                     Point pt = g_array_index(stroke->points, Point, p);
                     append_number(out, pt.x);
@@ -210,6 +213,36 @@ static gboolean read_fill(Reader *reader, Drawing *drawing, guint index, GError 
     return TRUE;
 }
 
+/* Reads "stroke <number> points <number>", and from format 9 on, when the stroke
+ * isn't in the usual pencil colour, " colour <rrggbb>" after it. */
+static gboolean read_stroke_header(Reader *reader, guint index, guint *points, guint32 *rgb,
+                                   GError **error)
+{
+    char *expected = g_strdup_printf("\u201cstroke %u points <number>\u201d", index);
+    const char *line = next_line(reader);
+    guint got_index = 0;
+    int used = -1;
+    gboolean ok = line != NULL && strncmp(line, "stroke ", 7) == 0 && g_ascii_isdigit(line[7]) &&
+                  sscanf(line, "stroke %u points %u%n", &got_index, points, &used) == 2 &&
+                  got_index == index && used > 0 && g_ascii_isdigit(line[used - 1]);
+
+    *rgb = PENCIL_RGB;
+    if (ok && line[used] != '\0') {
+        char colour[7] = { 0 };
+        int more = -1;
+
+        ok = reader->version >= 9 && line[used] == ' ' &&
+             sscanf(line + used, " colour %6[0-9a-f]%n", colour, &more) == 1 &&
+             strlen(colour) == 6 && line[used + more] == '\0';
+        if (ok)
+            *rgb = (guint32)g_ascii_strtoull(colour, NULL, 16);
+    }
+    if (!ok)
+        fail(error, reader, expected);
+    g_free(expected);
+    return ok;
+}
+
 /* *hold is how long format 2 said the drawing is shot for. */
 static gboolean read_drawing(Reader *reader, Drawing *drawing, guint index, guint *hold,
                              GError **error)
@@ -237,15 +270,17 @@ static gboolean read_drawing(Reader *reader, Drawing *drawing, guint index, guin
     }
     for (guint s = 1; s <= strokes; s++) {
         guint points;
+        guint32 rgb;
         Point pt;
 
-        if (!read_header(reader, "stroke", s, "points", &points, error))
+        if (!read_stroke_header(reader, s, &points, &rgb, error))
             return FALSE;
         if (points == 0)
             return fail(error, reader, "a stroke with at least one point");
         if (!read_point(reader, &pt, error))
             return FALSE;
         Stroke *stroke = drawing_begin_stroke(drawing, pt.x, pt.y);
+        stroke->rgb = rgb;
         for (guint p = 1; p < points; p++) {
             if (!read_point(reader, &pt, error))
                 return FALSE;

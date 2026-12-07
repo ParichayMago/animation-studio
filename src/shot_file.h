@@ -5,12 +5,12 @@
 
 /* A shot is saved as one plain-text file:
  *
- *   animation-studio-shot 8
+ *   animation-studio-shot 9
  *   background pictures/field.png
  *   levels 2
  *   level 1 drawings 2
  *   drawing 1 strokes 1
- *   stroke 1 points 3
+ *   stroke 1 points 3 colour 1e88e5
  *   120.50 300.00
  *   ...one "x y" line per point, in paper units...
  *   fills 1
@@ -44,6 +44,9 @@
  * that (or right after the header, if it isn't hidden), only there if the level
  * is locked, says it can't be changed.
  *
+ * A stroke's header ends with " colour <rrggbb>", six lower-case hex digits, unless
+ * it is in the usual pencil colour (PENCIL_RGB), when there is nothing more.
+ *
  * A "fills <number>" line after a drawing's strokes, only there if the drawing
  * has any fills, is followed by that many fills, oldest first: "fill <number>
  * <rrggbb> loops <number>" with the colour as six lower-case hex digits, then for
@@ -55,7 +58,7 @@
  * drawing of that level shot on it. A drawing can be on any number of frames,
  * or none, and one level's column can be shorter than another's.
  *
- * Formats before 8 had no fills lines, formats before 7 no locked lines, formats before 6 no hidden lines, and
+ * Formats before 9 had no stroke colours, formats before 8 no fills lines, formats before 7 no locked lines, formats before 6 no hidden lines, and
  * formats before 5 no background line.
  * Format 3 had a single level, with no "levels" or "level" lines: just
  * "drawings <number>" and what follows it. Format 2 had no frames lines, but a "hold <number>" line after each drawing's header: the
