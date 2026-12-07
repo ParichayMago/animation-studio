@@ -250,6 +250,133 @@ static void test_edit_state_tracks_saved_point(void)
     shot_free(shot);
 }
 
+/* Shot with n drawings, drawing i holding i strokes so they can be told apart. */
+static Shot *numbered_shot(guint n)
+{
+    Shot *shot = shot_new();
+    for (guint i = 1; i < n; i++) {
+        shot_add_drawing(shot);
+        for (guint s = 0; s < i; s++)
+            drawing_begin_stroke(shot_current_drawing(shot), s, s);
+    }
+    shot_forget_history(shot);
+    return shot;
+}
+
+static void assert_drawing_order(const Shot *shot, const guint *strokes, guint n)
+{
+    g_assert_cmpuint(shot_count(shot), ==, n);
+    for (guint i = 0; i < n; i++)
+        g_assert_cmpuint(stroke_count(shot, i), ==, strokes[i]);
+}
+
+static void test_delete_drawing_and_undo(void)
+{
+    Shot *shot = numbered_shot(4);
+    Drawing *doomed = g_ptr_array_index(shot->drawings, 1);
+    shot_go_to(shot, 1);
+    guint64 before = shot_edit_state(shot);
+
+    g_assert_true(shot_delete_drawing(shot));
+    assert_drawing_order(shot, (guint[]){ 0, 2, 3 }, 3);
+    g_assert_cmpuint(shot->current, ==, 1); /* the one after took its place */
+    g_assert_cmpuint(shot_edit_state(shot), !=, before);
+
+    shot_go_to(shot, 2);
+    g_assert_true(shot_undo(shot));
+    assert_drawing_order(shot, (guint[]){ 0, 1, 2, 3 }, 4);
+    g_assert_cmpuint(shot->current, ==, 1);
+    g_assert_true(shot_current_drawing(shot) == doomed);
+    g_assert_cmpuint(shot_edit_state(shot), ==, before);
+
+    g_assert_true(shot_redo(shot));
+    assert_drawing_order(shot, (guint[]){ 0, 2, 3 }, 3);
+    g_assert_cmpuint(shot->current, ==, 1);
+    shot_free(shot); /* frees the deleted drawing held for undo */
+}
+
+static void test_delete_last_drawing(void)
+{
+    Shot *shot = numbered_shot(10);
+    shot_go_to(shot, 9);
+
+    g_assert_true(shot_delete_drawing(shot));
+    g_assert_cmpuint(shot_count(shot), ==, 9);
+    g_assert_cmpuint(shot->current, ==, 8);
+
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(shot_count(shot), ==, 10);
+    g_assert_cmpuint(shot->current, ==, 9);
+    g_assert_cmpuint(stroke_count(shot, 9), ==, 9);
+
+    g_assert_true(shot_redo(shot));
+    g_assert_cmpuint(shot->current, ==, 8);
+    shot_free(shot);
+}
+
+static void test_cannot_delete_only_drawing(void)
+{
+    Shot *shot = shot_new();
+    shot_begin_stroke(shot, 1, 1);
+    g_assert_false(shot_can_delete_drawing(shot));
+    g_assert_false(shot_delete_drawing(shot));
+    g_assert_cmpuint(shot_count(shot), ==, 1);
+    g_assert_cmpuint(stroke_count(shot, 0), ==, 1);
+    shot_undo(shot);
+    g_assert_false(shot_can_undo(shot)); /* nothing recorded for the refused delete */
+
+    shot_add_drawing(shot);
+    g_assert_true(shot_can_delete_drawing(shot));
+    shot_free(shot);
+}
+
+static void test_delete_mixed_with_other_edits(void)
+{
+    Shot *shot = numbered_shot(3);
+    shot_go_to(shot, 2);
+    shot_begin_stroke(shot, 9, 9);    /* drawing 3 now has 3 strokes */
+    shot_go_to(shot, 0);
+    shot_delete_drawing(shot);        /* old drawing 3 is now index 1 */
+    shot_begin_stroke(shot, 8, 8);    /* onto old drawing 2, now current */
+    shot_go_to(shot, 1);
+    shot_delete_drawing(shot);        /* delete old drawing 3 */
+    assert_drawing_order(shot, (guint[]){ 2 }, 1);
+    g_assert_false(shot_can_delete_drawing(shot));
+
+    int undone = 0;
+    while (shot_undo(shot))
+        undone++;
+    g_assert_cmpint(undone, ==, 4);
+    assert_drawing_order(shot, (guint[]){ 0, 1, 2 }, 3);
+
+    while (shot_redo(shot))
+        undone--;
+    g_assert_cmpint(undone, ==, 0);
+    assert_drawing_order(shot, (guint[]){ 2 }, 1);
+
+    /* Undo a delete, then a new edit: the redo of that delete is dropped and
+     * the drawing stays. */
+    shot_undo(shot);
+    shot_begin_stroke(shot, 7, 7);
+    g_assert_false(shot_can_redo(shot));
+    g_assert_cmpuint(shot_count(shot), ==, 2);
+    shot_free(shot);
+}
+
+static void test_delete_after_opening(void)
+{
+    /* A drawing saved by mistake can be deleted after reopening, and the
+     * delete undone, though nothing before opening can be. */
+    Shot *shot = numbered_shot(10);
+    shot_go_to(shot, 9);
+    g_assert_false(shot_can_undo(shot));
+    g_assert_true(shot_delete_drawing(shot));
+    g_assert_true(shot_undo(shot));
+    g_assert_false(shot_can_undo(shot));
+    g_assert_cmpuint(shot_count(shot), ==, 10);
+    shot_free(shot);
+}
+
 static void test_paper_fits_at_four_by_three(void)
 {
     PaperRect wide = paper_rect_fit(2000, 600);
@@ -483,6 +610,11 @@ int main(int argc, char **argv)
     g_test_add_func("/undo/edit-state", test_edit_state_tracks_saved_point);
     g_test_add_func("/render/paper-fit", test_paper_fits_at_four_by_three);
     g_test_add_func("/render/pencil", test_render_draws_pencil_on_paper);
+    g_test_add_func("/delete/and-undo", test_delete_drawing_and_undo);
+    g_test_add_func("/delete/last", test_delete_last_drawing);
+    g_test_add_func("/delete/only-drawing", test_cannot_delete_only_drawing);
+    g_test_add_func("/delete/mixed", test_delete_mixed_with_other_edits);
+    g_test_add_func("/delete/after-opening", test_delete_after_opening);
     g_test_add_func("/strip/layout", test_strip_layout);
     g_test_add_func("/strip/click", test_strip_click_finds_drawing);
     g_test_add_func("/render/thumbnail", test_thumbnail_shows_lines);

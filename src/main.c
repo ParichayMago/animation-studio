@@ -50,6 +50,7 @@ static void update_title(App *app)
 {
     set_action_enabled(app, "undo", shot_can_undo(app->shot));
     set_action_enabled(app, "redo", shot_can_redo(app->shot));
+    set_action_enabled(app, "delete-drawing", shot_can_delete_drawing(app->shot));
 
     char *name = app->path ? g_filename_display_basename(app->path) : g_strdup("Untitled");
     char *title = g_strdup_printf("%s%s", is_modified(app) ? "*" : "", name);
@@ -350,6 +351,16 @@ static void on_redo(GSimpleAction *action, GVariant *parameter, gpointer user_da
         show_current_drawing(app);
 }
 
+static void on_delete_drawing(GSimpleAction *action, GVariant *parameter, gpointer user_data)
+{
+    App *app = user_data;
+    (void)action;
+    (void)parameter;
+
+    if (shot_delete_drawing(app->shot))
+        show_current_drawing(app);
+}
+
 static void show_error(App *app, const char *message, const GError *error)
 {
     GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(app->window), GTK_DIALOG_MODAL,
@@ -560,6 +571,10 @@ static GtkWidget *edit_menu_button(void)
     GMenu *menu = g_menu_new();
     g_menu_append(menu, "_Undo", "win.undo");
     g_menu_append(menu, "_Redo", "win.redo");
+    GMenu *drawing = g_menu_new();
+    g_menu_append(drawing, "_Delete Drawing", "win.delete-drawing");
+    g_menu_append_section(menu, NULL, G_MENU_MODEL(drawing));
+    g_object_unref(drawing);
     GtkWidget *button = menu_button("Edit", menu);
     g_object_unref(menu);
     return button;
@@ -639,6 +654,7 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { .name = "quit", .activate = on_quit },
         { .name = "undo", .activate = on_undo },
         { .name = "redo", .activate = on_redo },
+        { .name = "delete-drawing", .activate = on_delete_drawing },
     };
     static const struct {
         const char *action;
@@ -651,6 +667,7 @@ static void create_window(App *app, GtkApplication *gtk_app)
         { "win.quit", { "<Control>q", NULL } },
         { "win.undo", { "<Control>z", NULL } },
         { "win.redo", { "<Control><Shift>z", "<Control>y", NULL } },
+        { "win.delete-drawing", { "Delete", NULL } },
     };
 
     app->window = gtk_application_window_new(gtk_app);

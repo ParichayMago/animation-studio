@@ -25,8 +25,9 @@ typedef struct {
     GPtrArray *drawings; /* of Drawing*, owned; never empty */
     guint current;
 
-    /* Undo history, oldest first. Only shot_begin_stroke and shot_add_drawing
-     * record edits, so anything else that changes drawings must forget it. */
+    /* Undo history, oldest first. Only shot_begin_stroke, shot_add_drawing and
+     * shot_delete_drawing record edits, so anything else that changes drawings
+     * must forget it. */
     GArray *undo_stack; /* of Edit (private to shot.c) */
     GArray *redo_stack; /* most recently undone last */
     guint64 last_edit_id;
@@ -46,6 +47,12 @@ Drawing *shot_next_drawing(const Shot *shot);
 /* Inserts a blank drawing right after the current one and makes it current.
  * Can be undone. */
 Drawing *shot_add_drawing(Shot *shot);
+
+/* Removes the current drawing; the one after it, or else the one before,
+ * becomes current. Can be undone. Returns FALSE, doing nothing, when it is the
+ * only drawing, since a shot always has at least one. */
+gboolean shot_delete_drawing(Shot *shot);
+gboolean shot_can_delete_drawing(const Shot *shot);
 
 /* Starts a stroke on the current drawing. Can be undone; points added to the
  * stroke later are undone with it. */

@@ -27,7 +27,8 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | `O`                              | Switch the light box off or back on     |
 | **File** menu, or `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` | New, Open, Save, Save As |
 | `Ctrl+Q`                         | Quit                                    |
-| **Edit** menu, or `Ctrl+Z`       | Undo the last stroke or added drawing   |
+| `Delete`, or **Edit** → **Delete Drawing** | Delete the drawing you are on |
+| **Edit** menu, or `Ctrl+Z`       | Undo the last stroke, added or deleted drawing |
 | `Ctrl+Shift+Z` or `Ctrl+Y`       | Redo what you just undid                |
 
 The light box starts on: the drawings either side of the one you are on show
@@ -38,6 +39,10 @@ shows which drawing you are on, and says when the light box is off.
 The strip down the left of the window has a small numbered picture of every
 drawing, with the one you are on framed in orange. It scrolls to keep that
 drawing in view.
+
+Deleting a drawing takes you to the one after it, or the one before if it was
+the last. A shot always keeps at least one drawing, so the only one left can't
+be deleted.
 
 Undo and redo take you to the drawing they change, so you can see what went
 away or came back. Undo goes back as far as when the shot was opened; drawing

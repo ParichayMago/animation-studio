@@ -3,13 +3,16 @@
 typedef enum {
     EDIT_ADD_STROKE,
     EDIT_ADD_DRAWING,
+    EDIT_DELETE_DRAWING,
 } EditKind;
 
 typedef struct {
     EditKind kind;
-    guint drawing; /* index of the drawing added, or that the stroke was added to */
+    guint drawing; /* index of the drawing added or deleted, or given the stroke */
     guint64 id;
-    /* While the edit is undone, the stroke or drawing it took away. */
+    /* The stroke or drawing that is out of the shot while it is in this state:
+     * what undo took away for an add, what the delete took away for a delete.
+     * Owned, and freed if the edit is dropped from history. */
     gpointer removed;
 } Edit;
 
@@ -55,6 +58,7 @@ Shot *shot_new(void)
     shot->current = 0;
     shot->undo_stack = g_array_new(FALSE, FALSE, sizeof(Edit));
     shot->redo_stack = g_array_new(FALSE, FALSE, sizeof(Edit));
+    g_array_set_clear_func(shot->undo_stack, edit_clear);
     g_array_set_clear_func(shot->redo_stack, edit_clear);
     return shot;
 }
@@ -93,9 +97,9 @@ Drawing *shot_next_drawing(const Shot *shot)
     return g_ptr_array_index(shot->drawings, shot->current + 1);
 }
 
-static void record_edit(Shot *shot, EditKind kind, guint drawing)
+static void record_edit(Shot *shot, EditKind kind, guint drawing, gpointer removed)
 {
-    Edit edit = { kind, drawing, ++shot->last_edit_id, NULL };
+    Edit edit = { kind, drawing, ++shot->last_edit_id, removed };
 
     g_array_set_size(shot->redo_stack, 0);
     g_array_append_val(shot->undo_stack, edit);
@@ -106,14 +110,36 @@ Drawing *shot_add_drawing(Shot *shot)
     Drawing *drawing = drawing_new();
     g_ptr_array_insert(shot->drawings, (gint)shot->current + 1, drawing);
     shot->current++;
-    record_edit(shot, EDIT_ADD_DRAWING, shot->current);
+    record_edit(shot, EDIT_ADD_DRAWING, shot->current, NULL);
     return drawing;
+}
+
+gboolean shot_can_delete_drawing(const Shot *shot)
+{
+    return shot_count(shot) > 1;
+}
+
+static Drawing *take_drawing(Shot *shot, guint index)
+{
+    Drawing *drawing = g_ptr_array_steal_index(shot->drawings, index);
+    shot->current = MIN(index, shot_count(shot) - 1);
+    return drawing;
+}
+
+gboolean shot_delete_drawing(Shot *shot)
+{
+    if (!shot_can_delete_drawing(shot))
+        return FALSE;
+    guint index = shot->current;
+    Drawing *drawing = take_drawing(shot, index);
+    record_edit(shot, EDIT_DELETE_DRAWING, index, drawing);
+    return TRUE;
 }
 
 Stroke *shot_begin_stroke(Shot *shot, double x, double y)
 {
     Stroke *stroke = drawing_begin_stroke(shot_current_drawing(shot), x, y);
-    record_edit(shot, EDIT_ADD_STROKE, shot->current);
+    record_edit(shot, EDIT_ADD_STROKE, shot->current, NULL);
     return stroke;
 }
 
@@ -127,23 +153,43 @@ gboolean shot_can_redo(const Shot *shot)
     return shot->redo_stack->len > 0;
 }
 
-/* Edits are undone newest first, so an added stroke is always the last one on
- * its drawing and an added drawing is still at the index it was added at. */
+/* Removes the newest edit from stack and returns it, taking ownership of what
+ * it holds so shrinking the stack doesn't free it. */
+static Edit pop_edit(GArray *stack)
+{
+    Edit *top = &g_array_index(stack, Edit, stack->len - 1);
+    Edit edit = *top;
+    top->removed = NULL;
+    g_array_set_size(stack, stack->len - 1);
+    return edit;
+}
+
+/* Edits are undone newest first, so everything is as it was just after the
+ * edit: an added stroke is the last one on its drawing, and an added or
+ * deleted drawing's index is where it was added or deleted. */
 gboolean shot_undo(Shot *shot)
 {
     if (!shot_can_undo(shot))
         return FALSE;
 
-    Edit edit = g_array_index(shot->undo_stack, Edit, shot->undo_stack->len - 1);
-    g_array_set_size(shot->undo_stack, shot->undo_stack->len - 1);
+    Edit edit = pop_edit(shot->undo_stack);
 
-    if (edit.kind == EDIT_ADD_STROKE) {
+    switch (edit.kind) {
+    case EDIT_ADD_STROKE: {
         Drawing *drawing = g_ptr_array_index(shot->drawings, edit.drawing);
         edit.removed = g_ptr_array_steal_index(drawing->strokes, drawing->strokes->len - 1);
         shot->current = edit.drawing;
-    } else {
+        break;
+    }
+    case EDIT_ADD_DRAWING:
         edit.removed = g_ptr_array_steal_index(shot->drawings, edit.drawing);
         shot->current = edit.drawing - 1; /* the drawing it was added after */
+        break;
+    case EDIT_DELETE_DRAWING:
+        g_ptr_array_insert(shot->drawings, (gint)edit.drawing, edit.removed);
+        edit.removed = NULL;
+        shot->current = edit.drawing;
+        break;
     }
     g_array_append_val(shot->redo_stack, edit);
     return TRUE;
@@ -154,19 +200,25 @@ gboolean shot_redo(Shot *shot)
     if (!shot_can_redo(shot))
         return FALSE;
 
-    Edit edit = g_array_index(shot->redo_stack, Edit, shot->redo_stack->len - 1);
-    /* Take ownership back before shrinking, so the clear func doesn't free it. */
-    g_array_index(shot->redo_stack, Edit, shot->redo_stack->len - 1).removed = NULL;
-    g_array_set_size(shot->redo_stack, shot->redo_stack->len - 1);
+    Edit edit = pop_edit(shot->redo_stack);
 
-    if (edit.kind == EDIT_ADD_STROKE) {
+    switch (edit.kind) {
+    case EDIT_ADD_STROKE: {
         Drawing *drawing = g_ptr_array_index(shot->drawings, edit.drawing);
         g_ptr_array_add(drawing->strokes, edit.removed);
-    } else {
-        g_ptr_array_insert(shot->drawings, (gint)edit.drawing, edit.removed);
+        edit.removed = NULL;
+        shot->current = edit.drawing;
+        break;
     }
-    shot->current = edit.drawing;
-    edit.removed = NULL;
+    case EDIT_ADD_DRAWING:
+        g_ptr_array_insert(shot->drawings, (gint)edit.drawing, edit.removed);
+        edit.removed = NULL;
+        shot->current = edit.drawing;
+        break;
+    case EDIT_DELETE_DRAWING:
+        edit.removed = take_drawing(shot, edit.drawing);
+        break;
+    }
     g_array_append_val(shot->undo_stack, edit);
     return TRUE;
 }
