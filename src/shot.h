@@ -42,6 +42,11 @@ typedef struct {
      * shot, and playback runs only as long as the levels that aren't hidden. Its
      * drawings and column are kept. */
     gboolean hidden;
+
+    /* A locked level can't be changed: no drawing on it, no drawings added or
+     * deleted, no change to its column, and it can't be deleted, until it is
+     * unlocked. Selecting it, looking at it and playing it still work. */
+    gboolean locked;
 } Level;
 
 typedef struct {
@@ -123,6 +128,17 @@ gboolean shot_set_background(Shot *shot, const char *path);
  * it is already so. */
 gboolean shot_set_level_hidden(Shot *shot, guint level, gboolean hidden);
 
+/* Locks a level, or unlocks it. Can be undone, and doesn't change which level
+ * is selected. Returns FALSE, doing nothing, if there is no such level or it is
+ * already so. Locked or not, a level can be hidden and shown. */
+gboolean shot_set_level_locked(Shot *shot, guint level, gboolean locked);
+
+/* Whether the selected level is locked, so that the edits below to its drawings
+ * and column (shot_begin_stroke, shot_add_drawing, shot_delete_drawing,
+ * shot_set_frame_drawing, shot_shoot_drawing, shot_hold_more, shot_hold_less,
+ * shot_delete_frame, shot_insert_frame) and shot_delete_level do nothing. */
+gboolean shot_is_locked(const Shot *shot);
+
 /* Removes the selected level with its drawings and column; the level now at its
  * place, or else the one below, is selected. Can be undone. Returns FALSE,
  * doing nothing, when it is the only level, since a shot always has at least
@@ -143,7 +159,7 @@ Drawing *shot_next_drawing(const Shot *shot);
 /* Inserts a blank drawing right after the current one and makes it current.
  * It is shot for DEFAULT_HOLD frames, put on the sheet after the run of frames
  * the sheet is on, or at its end if the sheet is on the blank row. Can be
- * undone. */
+ * undone. Returns NULL, doing nothing, if the level is locked. */
 Drawing *shot_add_drawing(Shot *shot);
 
 /* Removes the current drawing and the frames it is on; the one after it, or
@@ -217,7 +233,8 @@ gboolean shot_play_range(const Shot *shot, guint *first, guint *last);
 void shot_reset_view(Shot *shot);
 
 /* Starts a stroke on the current drawing. Can be undone; points added to the
- * stroke later are undone with it. */
+ * stroke later are undone with it. Returns NULL, doing nothing, if the level is
+ * locked. */
 Stroke *shot_begin_stroke(Shot *shot, double x, double y);
 
 gboolean shot_can_undo(const Shot *shot);

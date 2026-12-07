@@ -13,13 +13,14 @@ typedef enum {
     EDIT_DELETE_LEVEL,
     EDIT_SET_BACKGROUND,
     EDIT_SET_LEVEL_HIDDEN,
+    EDIT_SET_LEVEL_LOCKED,
 } EditKind;
 
 /* Edits to the shot as a whole rather than to the selected level. */
 static gboolean edit_is_shot_wide(EditKind kind)
 {
     return kind == EDIT_ADD_LEVEL || kind == EDIT_DELETE_LEVEL || kind == EDIT_SET_BACKGROUND ||
-           kind == EDIT_SET_LEVEL_HIDDEN;
+           kind == EDIT_SET_LEVEL_HIDDEN || kind == EDIT_SET_LEVEL_LOCKED;
 }
 
 typedef struct {
@@ -482,8 +483,15 @@ static void insert_frames(Shot *shot, const GArray *frames, Drawing *drawing)
         frames_insert(shot, g_array_index(frames, guint, i), drawing);
 }
 
+gboolean shot_is_locked(const Shot *shot)
+{
+    return ((const Level *)g_ptr_array_index(shot->levels, shot->level))->locked;
+}
+
 Drawing *shot_add_drawing(Shot *shot)
 {
+    if (shot_is_locked(shot))
+        return NULL;
     Drawing *drawing = drawing_new();
     guint at = shot->frame < shot->frames->len ? shot_run_end(shot, shot->frame)
                                                 : shot->frames->len;
@@ -505,7 +513,7 @@ Drawing *shot_add_drawing(Shot *shot)
 
 gboolean shot_can_delete_drawing(const Shot *shot)
 {
-    return shot_count(shot) > 1;
+    return shot_count(shot) > 1 && !shot_is_locked(shot);
 }
 
 static Drawing *take_drawing(Shot *shot, guint index)
@@ -598,9 +606,22 @@ gboolean shot_set_level_hidden(Shot *shot, guint level, gboolean hidden)
     return TRUE;
 }
 
+gboolean shot_set_level_locked(Shot *shot, guint level, gboolean locked)
+{
+    if (level >= shot->levels->len)
+        return FALSE;
+    Level *l = g_ptr_array_index(shot->levels, level);
+
+    if (l->locked == (locked != FALSE))
+        return FALSE;
+    l->locked = locked != FALSE;
+    record_edit(shot, (Edit){ .kind = EDIT_SET_LEVEL_LOCKED, .level = level });
+    return TRUE;
+}
+
 gboolean shot_can_delete_level(const Shot *shot)
 {
-    return shot->levels->len > 1;
+    return shot->levels->len > 1 && !shot_is_locked(shot);
 }
 
 gboolean shot_delete_level(Shot *shot)
@@ -616,7 +637,7 @@ gboolean shot_delete_level(Shot *shot)
 
 static gboolean set_frame_drawing(Shot *shot, guint frame, guint index, gboolean chain)
 {
-    if (index >= shot_count(shot) || frame > shot_frame_count(shot))
+    if (shot_is_locked(shot) || index >= shot_count(shot) || frame > shot_frame_count(shot))
         return FALSE;
     Drawing *drawing = g_ptr_array_index(shot->drawings, index);
 
@@ -663,7 +684,7 @@ gboolean shot_shoot_drawing(Shot *shot, guint frame, guint index, guint frames)
 
 gboolean shot_hold_more(Shot *shot, guint frame)
 {
-    if (frame >= shot->frames->len)
+    if (shot_is_locked(shot) || frame >= shot->frames->len)
         return FALSE;
     Drawing *drawing = frame_drawing(shot, frame);
     guint end = shot_run_end(shot, frame);
@@ -676,7 +697,7 @@ gboolean shot_hold_more(Shot *shot, guint frame)
 
 gboolean shot_hold_less(Shot *shot, guint frame)
 {
-    if (frame >= shot->frames->len)
+    if (shot_is_locked(shot) || frame >= shot->frames->len)
         return FALSE;
     guint start = shot_run_start(shot, frame);
     guint end = shot_run_end(shot, frame);
@@ -693,7 +714,7 @@ gboolean shot_hold_less(Shot *shot, guint frame)
 
 gboolean shot_delete_frame(Shot *shot, guint frame)
 {
-    if (frame >= shot->frames->len)
+    if (shot_is_locked(shot) || frame >= shot->frames->len)
         return FALSE;
     Drawing *drawing = frame_drawing(shot, frame);
 
@@ -706,7 +727,7 @@ gboolean shot_delete_frame(Shot *shot, guint frame)
 
 gboolean shot_insert_frame(Shot *shot, guint frame)
 {
-    if (frame >= shot->frames->len)
+    if (shot_is_locked(shot) || frame >= shot->frames->len)
         return FALSE;
     Drawing *drawing = frame_drawing(shot, frame);
 
@@ -719,6 +740,8 @@ gboolean shot_insert_frame(Shot *shot, guint frame)
 
 Stroke *shot_begin_stroke(Shot *shot, double x, double y)
 {
+    if (shot_is_locked(shot))
+        return NULL;
     Stroke *stroke = drawing_begin_stroke(shot_current_drawing(shot), x, y);
     record_edit(shot, (Edit){ .kind = EDIT_ADD_STROKE, .drawing = shot->current });
     return stroke;
@@ -777,11 +800,14 @@ static void swap_background(Shot *shot, Edit *edit)
     edit->removed = shown;
 }
 
-static void flip_hidden(Shot *shot, const Edit *edit)
+static void flip_flag(Shot *shot, const Edit *edit)
 {
     Level *level = g_ptr_array_index(shot->levels, edit->level);
 
-    level->hidden = !level->hidden;
+    if (edit->kind == EDIT_SET_LEVEL_HIDDEN)
+        level->hidden = !level->hidden;
+    else
+        level->locked = !level->locked;
 }
 
 /* Edits are undone newest first, so everything is as it was just after the
@@ -828,7 +854,8 @@ static gboolean undo_one(Shot *shot)
         swap_background(shot, &edit);
         break;
     case EDIT_SET_LEVEL_HIDDEN:
-        flip_hidden(shot, &edit);
+    case EDIT_SET_LEVEL_LOCKED:
+        flip_flag(shot, &edit);
         break;
     case EDIT_ADD_LEVEL:
         edit.removed = take_level(shot, edit.level, edit.level - 1);
@@ -892,7 +919,8 @@ static void redo_one(Shot *shot)
         swap_background(shot, &edit);
         break;
     case EDIT_SET_LEVEL_HIDDEN:
-        flip_hidden(shot, &edit);
+    case EDIT_SET_LEVEL_LOCKED:
+        flip_flag(shot, &edit);
         break;
     case EDIT_ADD_LEVEL:
         put_level(shot, edit.level, edit.removed);

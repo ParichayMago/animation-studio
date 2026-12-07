@@ -5,7 +5,7 @@
 
 /* A shot is saved as one plain-text file:
  *
- *   animation-studio-shot 6
+ *   animation-studio-shot 7
  *   background pictures/field.png
  *   levels 2
  *   level 1 drawings 2
@@ -22,6 +22,7 @@
  *   1
  *   level 2 drawings 1
  *   hidden
+ *   locked
  *   drawing 1 strokes 0
  *   frames 5
  *   1
@@ -35,14 +36,17 @@
  * path just as it is.
  *
  * A "hidden" line right after a level's header, only there if the level is
- * hidden, says it isn't shown on the paper or played.
+ * hidden, says it isn't shown on the paper or played. A "locked" line after
+ * that (or right after the header, if it isn't hidden), only there if the level
+ * is locked, says it can't be changed.
  *
  * Each level, lowest first, has its drawings and then the frames of its column
  * of the exposure sheet in order, one line for each with the number of the
  * drawing of that level shot on it. A drawing can be on any number of frames,
  * or none, and one level's column can be shorter than another's.
  *
- * Formats before 6 had no hidden lines, and formats before 5 no background line.
+ * Formats before 7 had no locked lines, formats before 6 no hidden lines, and
+ * formats before 5 no background line.
  * Format 3 had a single level, with no "levels" or "level" lines: just
  * "drawings <number>" and what follows it. Format 2 had no frames lines, but a "hold <number>" line after each drawing's header: the
  * drawing was shot for that many frames, one drawing after another. Format 1 had

@@ -25,6 +25,7 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | **Edit** → **Delete Level**      | Delete the level you are on, with its drawings and column |
 | Click the eye in a level's header, or `H`, or **Edit** → **Hide or Show Level** | Hide the level you are on (or the one whose eye it is), or show it again |
 | `B`                              | Wash the background out to about a third while you draw, and bring it back for checking |
+| Click the lock beside a level's eye, or `L`, or **Edit** → **Lock or Unlock Level** | Lock the level you are on (or the one whose lock it is) so nothing on it can be changed, or unlock it |
 | **Edit** → **Set Background…**   | Pick a PNG to sit under all the levels, fitted to the paper |
 | **Edit** → **Reload Background** / **Remove Background** | Read the picture again after painting over it / take it away |
 | `←` or `,`                       | Go to the previous drawing              |
@@ -37,7 +38,7 @@ development files (`libgtk-3-dev` on Debian and Ubuntu).
 | `↑` / `↓`                        | Move the sheet up or down a frame       |
 | Type a number, then `Enter`      | Shoot that drawing on the frame the sheet is on (and the next, on twos), and move down past them |
 | **Ones** / **Twos** in the title bar, or `T` | Make each number typed fill one frame, or two |
-| Click **+** / **−** on a run's first row of the sheet | Hold that run one frame more / fewer |
+| Click **+** / **−** on a run's first row of the sheet (in the level you are on) | Hold that run one frame more / fewer |
 | `+` / `-`                        | The same, for the run the sheet is on   |
 | `[` / `]`                        | Mark the frame the sheet is on as the first / last frame to play |
 | `\`                              | Clear the marks, to play the whole shot again |
@@ -132,6 +133,13 @@ and hold it under the whole shot. The light box (red and green) shows only the
 neighbouring drawings of the level you are on; the other levels show as they are
 shot on the frame the sheet is on, and while the shot plays.
 
+The columns are only as wide as their drawing numbers, to leave the paper its
+room, and a level's header is just its number and its eye. The level you are on
+is the wide one: it alone shows the **+** and **−** buttons and its name, and the
+sheet as a whole keeps the same width whichever level that is, so the paper doesn't
+change size as you pick levels. Clicking a narrow column picks that level and
+widens it, with the columns after it shifting along.
+
 Each column is edited on its own: **+** and **−**, `+` and `-`, `Delete` and
 `Insert`, typing a drawing number, and `Ctrl+Delete` change only the level you
 are on, so the ground stays put while the ball is retimed. Click a cell in
@@ -152,7 +160,18 @@ marks past the end of what plays are cut off); if every level is hidden, the who
 sheet plays. You can't draw on a hidden level, since the lines would be invisible;
 the pencil beeps, and the title bar says "(hidden)" until you show it.
 
-`Ctrl+Z` undoes adding, deleting and hiding levels like any other edit; undoing a
+A level can be locked with the lock beside its eye in its header, or `L` for the level
+you are on, once you are done with it. A locked level can't be changed at all: no
+lines drawn on it, no drawings added or deleted, no change to its column (typing
+numbers, **+** and **−**, `Delete` and `Insert`), and it can't be deleted. Each of
+those beeps and does nothing, the buttons on its column are greyed out, and the title
+bar says "(locked)". You can still pick a locked level, look at it, play it and
+hide it, and the other levels can be changed as usual. The lock is saved with the shot.
+Locking and unlocking are edits that can be undone, and undo always takes them back
+in order, so it never changes a level that is locked: undoing a stroke on a level you
+have locked since first unlocks it.
+
+`Ctrl+Z` undoes adding, deleting, hiding and locking levels like any other edit; undoing a
 stroke or other edit to a level goes to that level. Deleting a level takes you to the level that was
 above it, or the one below if it was the top one; a shot always keeps at least
 one level.

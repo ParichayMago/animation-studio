@@ -10,19 +10,32 @@
  * with the drawing of that level shot on that frame, with one blank row after
  * the longest column for adding frames. A drawing's number is written on the
  * first frame of each run of frames it is shot for, and a line carries it down
- * the rest of the run. Those first rows also have a button each to hold the run
- * for one frame fewer or more. Above the rows, outside the scrolling part of the
- * window, a header names the columns. */
+ * the rest of the run. Only the column of the selected level is wide enough for
+ * the buttons on the first row of each run, to hold the run for one frame fewer
+ * or more; the others are as narrow as their drawing numbers. The sheet keeps the
+ * same width whichever level is selected, so the paper beside it doesn't change
+ * size: the selected column takes the room the narrow ones would otherwise leave
+ * at the right, and the columns after it shift along. Above the rows, outside the
+ * scrolling part of the window, a header names the columns. */
 
 #define XSHEET_ROW_HEIGHT 24
-#define XSHEET_HEADER_HEIGHT 24
-#define XSHEET_EYE_WIDTH 24
-#define XSHEET_FRAME_WIDTH 36
-#define XSHEET_DRAWING_WIDTH 52
-#define XSHEET_BUTTON_WIDTH 22
+/* The header has the level's name on top and, below it, the eye and the lock. */
+#define XSHEET_HEADER_LABEL_HEIGHT 20
+#define XSHEET_HEADER_HEIGHT 40
+#define XSHEET_EYE_WIDTH 12
+#define XSHEET_LOCK_WIDTH 12
+#define XSHEET_ICON_GAP 2
+#define XSHEET_FRAME_WIDTH 32
+#define XSHEET_DRAWING_WIDTH 30
+#define XSHEET_BUTTON_WIDTH 18
 #define XSHEET_BUTTON_GAP 2
-#define XSHEET_PADDING 4
-#define XSHEET_COLUMN_WIDTH                                                       \
+#define XSHEET_PADDING 2
+
+/* A level's column that isn't selected: its drawing numbers, and the line that
+ * holds a drawing down its run. */
+#define XSHEET_COLUMN_WIDTH XSHEET_DRAWING_WIDTH
+/* The selected level's: the same, with the two buttons beside the number. */
+#define XSHEET_SELECTED_COLUMN_WIDTH                                              \
     (XSHEET_DRAWING_WIDTH + XSHEET_PADDING + 2 * XSHEET_BUTTON_WIDTH +            \
      XSHEET_BUTTON_GAP + XSHEET_PADDING)
 
@@ -71,15 +84,19 @@ guint xsheet_frame_at_time(gint64 elapsed_us, guint frames);
  * the frames from first to last. */
 guint xsheet_frame_in_range(gint64 elapsed_us, guint first, guint last);
 
-/* Width of the sheet with the given number of levels' columns. */
+/* Width of the sheet with the given number of levels' columns, one of them
+ * selected. */
 int xsheet_width(guint levels);
 
-/* The left edge of a level's column. */
-double xsheet_column_x(guint level);
+/* The left edge of a level's column and its width, when level selected is the
+ * selected one. For level equal to the number of levels, the first is the
+ * right edge of the sheet. */
+double xsheet_column_x(guint selected, guint level);
+double xsheet_column_width(guint selected, guint level);
 
 /* The level whose column contains x, or -1 if x is on the frame numbers or past
  * the last column. */
-int xsheet_level_at(guint levels, double x);
+int xsheet_level_at(guint levels, guint selected, double x);
 
 /* Height of the sheet, with its blank row. */
 int xsheet_height(guint frames);
@@ -90,20 +107,23 @@ int xsheet_frame_at(guint frames, double y);
 
 XSheetRect xsheet_row_rect(guint levels, guint frame);
 
-/* The button on the row of the first frame of a run in a level's column; part is
- * XSHEET_PART_SHORTER or XSHEET_PART_LONGER. */
+/* The button on the row of the first frame of a run in the selected level's
+ * column, level; part is XSHEET_PART_SHORTER or XSHEET_PART_LONGER. */
 XSheetRect xsheet_button_rect(guint level, guint first_frame, XSheetPart part);
 
-/* The eye in the corner of a level's header that hides and shows the level, in
- * the header's own coordinates, which start at its top left. */
-XSheetRect xsheet_header_eye_rect(guint level);
+/* The eye in a level's header that hides and shows the level, and the lock
+ * beside it that locks and unlocks it, in the header's own coordinates, which
+ * start at its top left. */
+XSheetRect xsheet_header_eye_rect(guint selected, guint level);
+XSheetRect xsheet_header_lock_rect(guint selected, guint level);
 
 typedef struct {
-    int level;    /* the header x is over, or -1 if none */
-    gboolean eye; /* on that level's eye */
+    int level;     /* the header x is over, or -1 if none */
+    gboolean eye;  /* on that level's eye */
+    gboolean lock; /* on that level's lock */
 } XSheetHeaderHit;
 
-XSheetHeaderHit xsheet_header_hit(guint levels, double x, double y);
+XSheetHeaderHit xsheet_header_hit(guint levels, guint selected, double x, double y);
 
 /* What is at x, y on the sheet (below the header). */
 XSheetHit xsheet_hit(const Shot *shot, double x, double y);

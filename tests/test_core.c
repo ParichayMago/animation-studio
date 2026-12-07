@@ -2057,24 +2057,45 @@ static void test_every_level_shows_on_the_paper(void)
 
 static void test_xsheet_columns_for_each_level(void)
 {
-    g_assert_cmpint(xsheet_width(1), ==, XSHEET_FRAME_WIDTH + XSHEET_COLUMN_WIDTH);
-    g_assert_cmpint(xsheet_width(3), ==, XSHEET_FRAME_WIDTH + 3 * XSHEET_COLUMN_WIDTH);
-    g_assert_cmpfloat(xsheet_column_x(0), ==, XSHEET_FRAME_WIDTH);
-    g_assert_cmpfloat(xsheet_column_x(2), ==, XSHEET_FRAME_WIDTH + 2 * XSHEET_COLUMN_WIDTH);
-    g_assert_cmpint(xsheet_level_at(3, 5), ==, -1);
-    g_assert_cmpint(xsheet_level_at(3, XSHEET_FRAME_WIDTH), ==, 0);
-    g_assert_cmpint(xsheet_level_at(3, xsheet_column_x(1) - 0.5), ==, 0);
-    g_assert_cmpint(xsheet_level_at(3, xsheet_column_x(1)), ==, 1);
-    g_assert_cmpint(xsheet_level_at(3, xsheet_width(3) - 1), ==, 2);
-    g_assert_cmpint(xsheet_level_at(3, xsheet_width(3)), ==, -1);
+    /* Narrow columns, with room in the sheet for the selected one to be wider. */
+    g_assert_cmpint(XSHEET_COLUMN_WIDTH, <, XSHEET_SELECTED_COLUMN_WIDTH);
+    g_assert_cmpint(xsheet_width(1), ==, XSHEET_FRAME_WIDTH + XSHEET_SELECTED_COLUMN_WIDTH);
+    g_assert_cmpint(xsheet_width(4), ==,
+                    XSHEET_FRAME_WIDTH + 3 * XSHEET_COLUMN_WIDTH + XSHEET_SELECTED_COLUMN_WIDTH);
+    g_assert_cmpint(xsheet_width(4), <, XSHEET_FRAME_WIDTH + 4 * 80);
 
-    for (guint level = 0; level < 3; level++) {
-        XSheetRect shorter = xsheet_button_rect(level, 2, XSHEET_PART_SHORTER);
-        XSheetRect longer = xsheet_button_rect(level, 2, XSHEET_PART_LONGER);
+    for (guint selected = 0; selected < 3; selected++) {
+        /* The columns follow each other, end to end, and fill the sheet. */
+        double edge = XSHEET_FRAME_WIDTH;
 
-        g_assert_cmpfloat(shorter.x, >=, xsheet_column_x(level));
+        for (guint level = 0; level < 3; level++) {
+            g_assert_cmpfloat(xsheet_column_x(selected, level), ==, edge);
+            g_assert_cmpfloat(xsheet_column_width(selected, level), ==,
+                              level == selected ? XSHEET_SELECTED_COLUMN_WIDTH
+                                                : XSHEET_COLUMN_WIDTH);
+            edge += xsheet_column_width(selected, level);
+        }
+        g_assert_cmpfloat(edge, ==, xsheet_width(3));
+        g_assert_cmpfloat(xsheet_column_x(selected, 3), ==, edge);
+
+        g_assert_cmpint(xsheet_level_at(3, selected, 5), ==, -1);
+        g_assert_cmpint(xsheet_level_at(3, selected, XSHEET_FRAME_WIDTH), ==, 0);
+        for (guint level = 0; level < 3; level++) {
+            double x = xsheet_column_x(selected, level);
+
+            g_assert_cmpint(xsheet_level_at(3, selected, x), ==, (int)level);
+            g_assert_cmpint(xsheet_level_at(3, selected, x + xsheet_column_width(selected, level) - 0.5),
+                            ==, (int)level);
+        }
+        g_assert_cmpint(xsheet_level_at(3, selected, xsheet_width(3)), ==, -1);
+
+        /* Buttons, which only the selected level's column has room for. */
+        XSheetRect shorter = xsheet_button_rect(selected, 2, XSHEET_PART_SHORTER);
+        XSheetRect longer = xsheet_button_rect(selected, 2, XSHEET_PART_LONGER);
+
+        g_assert_cmpfloat(shorter.x, >=, xsheet_column_x(selected, selected) + XSHEET_DRAWING_WIDTH);
         g_assert_cmpfloat(shorter.x + shorter.width, <=, longer.x);
-        g_assert_cmpfloat(longer.x + longer.width, <=, xsheet_column_x(level + 1));
+        g_assert_cmpfloat(longer.x + longer.width, <=, xsheet_column_x(selected, selected + 1));
     }
     g_assert_cmpfloat(xsheet_row_rect(3, 2).width, ==, xsheet_width(3));
 }
@@ -2089,26 +2110,36 @@ static void test_xsheet_click_finds_the_level(void)
     shot_add_level(shot); /* three levels: 1 1 2 2 3 3 / 1 1 1 1 1 1 / 1 1 1 1 1 1 */
     shot_select_level(shot, 0);
 
-    XSheetHit hit = xsheet_hit(shot, xsheet_column_x(0) + 5, 2 * XSHEET_ROW_HEIGHT + mid_row);
+    XSheetHit hit = xsheet_hit(shot, xsheet_column_x(0, 0) + 5, 2 * XSHEET_ROW_HEIGHT + mid_row);
     g_assert_cmpint(hit.level, ==, 0);
     g_assert_cmpint(hit.drawing, ==, 1);
-    hit = xsheet_hit(shot, xsheet_column_x(2) + 5, 2 * XSHEET_ROW_HEIGHT + mid_row);
+    hit = xsheet_hit(shot, xsheet_column_x(0, 2) + 5, 2 * XSHEET_ROW_HEIGHT + mid_row);
     g_assert_cmpint(hit.part, ==, XSHEET_PART_ROW);
     g_assert_cmpint(hit.level, ==, 2);
     g_assert_cmpint(hit.drawing, ==, 0);
     g_assert_cmpint(hit.frame, ==, 2);
 
-    /* Each column has its own buttons, on the first row of its own runs. */
-    hit = xsheet_hit(shot, xsheet_button_rect(1, 0, XSHEET_PART_LONGER).x + 2, mid_row);
+    /* Only the selected level's column has buttons, on the first row of its runs. */
+    XSheetRect longer = xsheet_button_rect(0, 2, XSHEET_PART_LONGER);
+    hit = xsheet_hit(shot, longer.x + 2, 2 * XSHEET_ROW_HEIGHT + mid_row);
+    g_assert_cmpint(hit.part, ==, XSHEET_PART_LONGER);
+    g_assert_cmpint(hit.level, ==, 0);
+    hit = xsheet_hit(shot, xsheet_button_rect(0, 2, XSHEET_PART_SHORTER).x + 2,
+                     3 * XSHEET_ROW_HEIGHT + mid_row);
+    g_assert_cmpint(hit.part, ==, XSHEET_PART_ROW);
+
+    /* Where the buttons are, another level's column is under the pointer instead. */
+    shot_select_level(shot, 1);
+    longer = xsheet_button_rect(1, 0, XSHEET_PART_LONGER);
+    hit = xsheet_hit(shot, longer.x + 2, mid_row);
     g_assert_cmpint(hit.part, ==, XSHEET_PART_LONGER);
     g_assert_cmpint(hit.level, ==, 1);
-    hit = xsheet_hit(shot, xsheet_button_rect(1, 0, XSHEET_PART_SHORTER).x + 2,
-                     2 * XSHEET_ROW_HEIGHT + mid_row);
+    shot_select_level(shot, 0);
+    hit = xsheet_hit(shot, xsheet_column_x(0, 1) + 5, mid_row);
     g_assert_cmpint(hit.part, ==, XSHEET_PART_ROW);
-    hit = xsheet_hit(shot, xsheet_button_rect(0, 2, XSHEET_PART_SHORTER).x + 2,
-                     2 * XSHEET_ROW_HEIGHT + mid_row);
-    g_assert_cmpint(hit.part, ==, XSHEET_PART_SHORTER);
-    g_assert_cmpint(hit.level, ==, 0);
+    g_assert_cmpint(hit.level, ==, 1);
+    hit = xsheet_hit(shot, xsheet_column_x(0, 1) + XSHEET_DRAWING_WIDTH - 1, mid_row);
+    g_assert_cmpint(hit.part, ==, XSHEET_PART_ROW);
 
     /* The frame numbers belong to the selected level. */
     hit = xsheet_hit(shot, 5, 2 * XSHEET_ROW_HEIGHT + mid_row);
@@ -2119,6 +2150,7 @@ static void test_xsheet_click_finds_the_level(void)
     /* A row past a short column's end has no drawing there, and no buttons. */
     shot_select_level(shot, 1);
     shot_hold_more(shot, 0);
+    shot_select_level(shot, 0);
     hit = xsheet_hit(shot, xsheet_button_rect(0, 6, XSHEET_PART_LONGER).x + 2,
                      6 * XSHEET_ROW_HEIGHT + mid_row);
     g_assert_cmpint(hit.part, ==, XSHEET_PART_ROW);
@@ -2409,28 +2441,31 @@ static void test_hidden_levels_are_left_off_the_paper(void)
 
 static void test_each_levels_header_has_an_eye(void)
 {
-    for (guint level = 0; level < 3; level++) {
-        XSheetRect eye = xsheet_header_eye_rect(level);
+    for (guint selected = 0; selected < 3; selected++) {
+        for (guint level = 0; level < 3; level++) {
+            XSheetRect eye = xsheet_header_eye_rect(selected, level);
+            double left = xsheet_column_x(selected, level);
 
-        g_assert_cmpfloat(eye.x, >=, xsheet_column_x(level));
-        g_assert_cmpfloat(eye.x + eye.width, <=, xsheet_column_x(level + 1));
-        g_assert_cmpfloat(eye.y, >=, 0);
-        g_assert_cmpfloat(eye.y + eye.height, <=, XSHEET_HEADER_HEIGHT);
+            g_assert_cmpfloat(eye.x, >=, left);
+            g_assert_cmpfloat(eye.x + eye.width, <=, left + xsheet_column_width(selected, level));
+            g_assert_cmpfloat(eye.y, >=, 0);
+            g_assert_cmpfloat(eye.y + eye.height, <=, XSHEET_HEADER_HEIGHT);
 
-        XSheetHeaderHit hit = xsheet_header_hit(3, eye.x + 2, eye.y + 2);
-        g_assert_cmpint(hit.level, ==, (int)level);
-        g_assert_true(hit.eye);
-        hit = xsheet_header_hit(3, xsheet_column_x(level) + 4, eye.y + 2);
-        g_assert_cmpint(hit.level, ==, (int)level);
-        g_assert_false(hit.eye);
+            XSheetHeaderHit hit = xsheet_header_hit(3, selected, eye.x + 2, eye.y + 2);
+            g_assert_cmpint(hit.level, ==, (int)level);
+            g_assert_true(hit.eye);
+            hit = xsheet_header_hit(3, selected, left + 1, eye.y + 2);
+            g_assert_cmpint(hit.level, ==, (int)level);
+            g_assert_false(hit.eye);
+        }
     }
-    XSheetRect eye = xsheet_header_eye_rect(1);
-    XSheetHeaderHit hit = xsheet_header_hit(3, 5, 5);
+    XSheetRect eye = xsheet_header_eye_rect(0, 1);
+    XSheetHeaderHit hit = xsheet_header_hit(3, 0, 5, 5);
     g_assert_cmpint(hit.level, ==, -1);
-    hit = xsheet_header_hit(3, eye.x + 2, XSHEET_HEADER_HEIGHT + 1);
+    hit = xsheet_header_hit(3, 0, eye.x + 2, XSHEET_HEADER_HEIGHT + 1);
     g_assert_cmpint(hit.level, ==, -1);
     g_assert_false(hit.eye);
-    hit = xsheet_header_hit(2, xsheet_column_x(2) + 5, 5);
+    hit = xsheet_header_hit(2, 0, xsheet_width(2) + 5, 5);
     g_assert_cmpint(hit.level, ==, -1);
 }
 
@@ -2487,6 +2522,198 @@ static void test_the_background_can_be_washed_out_under_the_pencil(void)
     shot_free(shot);
     cairo_surface_destroy(picture);
     cairo_surface_destroy(surface);
+}
+
+/* Locked levels */
+
+static Shot *shot_with_a_locked_ground(void)
+{
+    Shot *shot = shot_on_twos(3); /* level 1: 1 1 2 2 3 3 */
+
+    shot_add_level(shot);
+    draw_line(shot_current_drawing(shot), 0, 1000, PAPER_WIDTH, 1000);
+    shot_add_drawing(shot); /* level 2: 1 1 1 1 1 1 2 2 */
+    shot_go_to(shot, 0);
+    shot_forget_history(shot);
+    shot_set_level_locked(shot, 1, TRUE);
+    return shot;
+}
+
+static void test_a_locked_level_refuses_every_change(void)
+{
+    Shot *shot = shot_with_a_locked_ground();
+    guint64 state = shot_edit_state(shot);
+    Drawing *ground = shot_current_drawing(shot);
+
+    g_assert_true(shot_is_locked(shot));
+    g_assert_null(shot_begin_stroke(shot, 5, 5));
+    g_assert_cmpuint(ground->strokes->len, ==, 1);
+    g_assert_null(shot_add_drawing(shot));
+    g_assert_cmpuint(shot_count(shot), ==, 2);
+    g_assert_false(shot_can_delete_drawing(shot));
+    g_assert_false(shot_delete_drawing(shot));
+    g_assert_false(shot_set_frame_drawing(shot, 0, 1));
+    g_assert_false(shot_set_frame_drawing(shot, 8, 1)); /* the row after its column */
+    g_assert_false(shot_shoot_drawing(shot, 0, 1, 2));
+    g_assert_false(shot_hold_more(shot, 0));
+    g_assert_false(shot_hold_less(shot, 0));
+    g_assert_false(shot_delete_frame(shot, 0));
+    g_assert_false(shot_insert_frame(shot, 0));
+    g_assert_false(shot_can_delete_level(shot));
+    g_assert_false(shot_delete_level(shot));
+
+    assert_column(shot, 1, "1 1 1 1 1 1 2 2");
+    g_assert_cmpuint(shot_level_count(shot), ==, 2);
+    g_assert_cmpuint(shot_edit_state(shot), ==, state);
+    shot_free(shot);
+}
+
+static void test_a_locked_level_can_still_be_looked_at_and_played(void)
+{
+    Shot *shot = shot_with_a_locked_ground();
+    guint first, last;
+
+    g_assert_true(shot_go_to(shot, 1));
+    g_assert_true(shot_select_frame(shot, 3));
+    g_assert_true(shot_play_range(shot, &first, &last));
+    g_assert_cmpuint(last, ==, 7);
+    g_assert_true(shot_mark_first(shot, 2));
+    g_assert_true(shot_set_level_hidden(shot, 1, TRUE));
+    g_assert_true(shot_set_level_hidden(shot, 1, FALSE));
+    shot_select_level(shot, 0);
+    g_assert_true(shot_select_level(shot, 1));
+    g_assert_true(shot_step(shot, +1)); /* moving between its drawings is no change */
+    g_assert_true(shot_step(shot, -1));
+    shot_free(shot);
+}
+
+static void test_other_levels_are_still_free_to_change_beside_a_locked_one(void)
+{
+    Shot *shot = shot_with_a_locked_ground();
+
+    g_assert_true(shot_select_level(shot, 0));
+    g_assert_false(shot_is_locked(shot));
+    g_assert_nonnull(shot_begin_stroke(shot, 1, 1));
+    g_assert_nonnull(shot_add_drawing(shot));
+    g_assert_true(shot_hold_more(shot, 0));
+    g_assert_true(shot_delete_frame(shot, 0));
+    g_assert_true(shot_can_delete_drawing(shot));
+    g_assert_true(shot_delete_drawing(shot));
+
+    /* A new level can go in over a locked one. */
+    g_assert_true(shot_select_level(shot, 1));
+    g_assert_nonnull(shot_add_level(shot));
+    g_assert_false(shot_is_locked(shot));
+    g_assert_cmpuint(shot_level_count(shot), ==, 3);
+    assert_column(shot, 1, "1 1 1 1 1 1 2 2");
+    shot_free(shot);
+}
+
+static void test_unlocking_a_level_lets_it_be_changed_again(void)
+{
+    Shot *shot = shot_with_a_locked_ground();
+
+    g_assert_false(shot_set_level_locked(shot, 1, TRUE));
+    g_assert_false(shot_set_level_locked(shot, 2, TRUE));
+    g_assert_true(shot_set_level_locked(shot, 1, FALSE));
+    g_assert_false(shot_is_locked(shot));
+    g_assert_nonnull(shot_begin_stroke(shot, 5, 5));
+    g_assert_true(shot_set_level_locked(shot, 1, TRUE));
+    g_assert_null(shot_begin_stroke(shot, 6, 6));
+    shot_free(shot);
+}
+
+static void test_locking_can_be_undone_and_keeps_the_selection(void)
+{
+    Shot *shot = shot_on_twos(2);
+    guint64 saved = shot_edit_state(shot);
+
+    shot_add_level(shot);
+    shot_forget_history(shot);
+    saved = shot_edit_state(shot);
+    g_assert_true(shot_set_level_locked(shot, 0, TRUE));
+    g_assert_cmpuint(shot->level, ==, 1);
+    g_assert_cmpuint(shot_edit_state(shot), !=, saved);
+
+    g_assert_true(shot_undo(shot));
+    g_assert_false(((Level *)g_ptr_array_index(shot->levels, 0))->locked);
+    g_assert_cmpuint(shot->level, ==, 1);
+    g_assert_cmpuint(shot_edit_state(shot), ==, saved);
+    g_assert_true(shot_redo(shot));
+    g_assert_true(((Level *)g_ptr_array_index(shot->levels, 0))->locked);
+    shot_free(shot);
+}
+
+static void test_undoing_past_a_lock_unlocks_before_it_changes_the_level(void)
+{
+    Shot *shot = shot_on_twos(2);
+    Drawing *ball = shot_current_drawing(shot);
+
+    shot_begin_stroke(shot, 1, 1);
+    shot_set_level_locked(shot, 0, TRUE);
+    g_assert_null(shot_begin_stroke(shot, 2, 2));
+
+    /* The stroke is undone only after the lock is, so a locked level never changes. */
+    g_assert_true(shot_undo(shot));
+    g_assert_false(shot_is_locked(shot));
+    g_assert_cmpuint(ball->strokes->len, ==, 1);
+    g_assert_true(shot_undo(shot));
+    g_assert_cmpuint(ball->strokes->len, ==, 0);
+
+    g_assert_true(shot_redo(shot));
+    g_assert_false(shot_is_locked(shot));
+    g_assert_true(shot_redo(shot));
+    g_assert_true(shot_is_locked(shot));
+    g_assert_cmpuint(ball->strokes->len, ==, 1);
+    shot_free(shot);
+}
+
+static void test_a_locked_level_stays_locked_when_deleted_and_brought_back(void)
+{
+    Shot *shot = shot_on_twos(2);
+
+    shot_add_level(shot);
+    shot_set_level_locked(shot, 1, TRUE);
+    shot_select_level(shot, 0);
+    shot_set_level_locked(shot, 1, FALSE);
+    shot_select_level(shot, 1);
+    g_assert_true(shot_delete_level(shot));
+    g_assert_true(shot_undo(shot));
+    g_assert_false(shot_is_locked(shot));
+    g_assert_true(shot_undo(shot));
+    g_assert_true(shot_is_locked(shot));
+    g_assert_cmpuint(shot->level, ==, 1);
+    shot_free(shot);
+}
+
+static void test_each_levels_header_has_a_lock_beside_its_eye(void)
+{
+    for (guint selected = 0; selected < 3; selected++) {
+        for (guint level = 0; level < 3; level++) {
+            XSheetRect eye = xsheet_header_eye_rect(selected, level);
+            XSheetRect lock = xsheet_header_lock_rect(selected, level);
+            double left = xsheet_column_x(selected, level);
+
+            g_assert_cmpfloat(eye.x + eye.width, <=, lock.x);
+            g_assert_cmpfloat(lock.x, >=, left);
+            g_assert_cmpfloat(lock.x + lock.width, <=, left + xsheet_column_width(selected, level));
+            g_assert_cmpfloat(lock.y, >=, XSHEET_HEADER_LABEL_HEIGHT);
+            g_assert_cmpfloat(lock.y + lock.height, <=, XSHEET_HEADER_HEIGHT);
+            g_assert_cmpfloat(lock.y, ==, eye.y);
+
+            XSheetHeaderHit hit = xsheet_header_hit(3, selected, lock.x + 2, lock.y + 2);
+            g_assert_cmpint(hit.level, ==, (int)level);
+            g_assert_true(hit.lock);
+            g_assert_false(hit.eye);
+            hit = xsheet_header_hit(3, selected, eye.x + 2, eye.y + 2);
+            g_assert_true(hit.eye);
+            g_assert_false(hit.lock);
+            hit = xsheet_header_hit(3, selected, left + 2, 3);
+            g_assert_cmpint(hit.level, ==, (int)level);
+            g_assert_false(hit.eye);
+            g_assert_false(hit.lock);
+        }
+    }
 }
 
 int main(int argc, char **argv)
@@ -2596,6 +2823,15 @@ int main(int argc, char **argv)
     g_test_add_func("/hidden/header-eye", test_each_levels_header_has_an_eye);
 
     g_test_add_func("/background/wash", test_the_background_can_be_washed_out_under_the_pencil);
+
+    g_test_add_func("/locked/refuses", test_a_locked_level_refuses_every_change);
+    g_test_add_func("/locked/still-viewable", test_a_locked_level_can_still_be_looked_at_and_played);
+    g_test_add_func("/locked/others-free", test_other_levels_are_still_free_to_change_beside_a_locked_one);
+    g_test_add_func("/locked/unlock", test_unlocking_a_level_lets_it_be_changed_again);
+    g_test_add_func("/locked/undo", test_locking_can_be_undone_and_keeps_the_selection);
+    g_test_add_func("/locked/undo-order", test_undoing_past_a_lock_unlocks_before_it_changes_the_level);
+    g_test_add_func("/locked/delete-and-back", test_a_locked_level_stays_locked_when_deleted_and_brought_back);
+    g_test_add_func("/locked/header", test_each_levels_header_has_a_lock_beside_its_eye);
 
     return g_test_run();
 }

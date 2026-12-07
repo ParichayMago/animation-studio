@@ -5,7 +5,7 @@
 #include <string.h>
 
 #define MAGIC "animation-studio-shot"
-#define VERSION 6
+#define VERSION 7
 
 /* Shots of format 2 gave every drawing a single run of frames, up to this long. */
 #define V2_MAX_HOLD 99
@@ -45,6 +45,8 @@ static char *shot_text(const Shot *shot, const char *dir)
         g_string_append_printf(out, "level %u drawings %u\n", l + 1, level->drawings->len);
         if (level->hidden)
             g_string_append(out, "hidden\n");
+        if (level->locked)
+            g_string_append(out, "locked\n");
         for (guint d = 0; d < level->drawings->len; d++) {
             const Drawing *drawing = g_ptr_array_index(level->drawings, d);
             g_string_append_printf(out, "drawing %u strokes %u\n", d + 1, drawing->strokes->len);
@@ -237,6 +239,7 @@ static gboolean read_level(Reader *reader, Shot *shot, guint level, GError **err
 {
     guint drawings = 0;
     int used = -1;
+    gboolean locked = FALSE;
 
     if (reader->version < 4) {
         const char *line = next_line(reader);
@@ -257,6 +260,14 @@ static gboolean read_level(Reader *reader, Shot *shot, guint level, GError **err
             else
                 reader->next--;
         }
+        if (reader->version >= 7) {
+            const char *line = next_line(reader);
+
+            if (line != NULL && strcmp(line, "locked") == 0)
+                locked = TRUE;
+            else
+                reader->next--;
+        }
     }
 
     GArray *holds = g_array_new(FALSE, FALSE, sizeof(guint));
@@ -272,6 +283,8 @@ static gboolean read_level(Reader *reader, Shot *shot, guint level, GError **err
     if (ok)
         ok = read_frames(reader, shot, holds, error);
     g_array_free(holds, TRUE);
+    /* Only now, as filling the level in is a change a locked level refuses. */
+    ((Level *)g_ptr_array_index(shot->levels, shot->level))->locked = locked;
     return ok;
 }
 

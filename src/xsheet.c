@@ -48,21 +48,31 @@ guint xsheet_frame_in_range(gint64 elapsed_us, guint first, guint last)
     return first + xsheet_frame_at_time(elapsed_us, last - first + 1);
 }
 
+#define XSHEET_SELECTED_EXTRA (XSHEET_SELECTED_COLUMN_WIDTH - XSHEET_COLUMN_WIDTH)
+
 int xsheet_width(guint levels)
 {
-    return XSHEET_FRAME_WIDTH + (int)levels * XSHEET_COLUMN_WIDTH;
+    return XSHEET_FRAME_WIDTH + (int)levels * XSHEET_COLUMN_WIDTH + XSHEET_SELECTED_EXTRA;
 }
 
-double xsheet_column_x(guint level)
+double xsheet_column_x(guint selected, guint level)
 {
-    return XSHEET_FRAME_WIDTH + (double)level * XSHEET_COLUMN_WIDTH;
+    return XSHEET_FRAME_WIDTH + (double)level * XSHEET_COLUMN_WIDTH +
+           (level > selected ? XSHEET_SELECTED_EXTRA : 0);
 }
 
-int xsheet_level_at(guint levels, double x)
+double xsheet_column_width(guint selected, guint level)
 {
-    if (x < XSHEET_FRAME_WIDTH || x >= xsheet_width(levels))
-        return -1;
-    return (int)floor((x - XSHEET_FRAME_WIDTH) / XSHEET_COLUMN_WIDTH);
+    return level == selected ? XSHEET_SELECTED_COLUMN_WIDTH : XSHEET_COLUMN_WIDTH;
+}
+
+int xsheet_level_at(guint levels, guint selected, double x)
+{
+    for (guint level = 0; level < levels; level++)
+        if (x >= xsheet_column_x(selected, level) &&
+            x < xsheet_column_x(selected, level) + xsheet_column_width(selected, level))
+            return (int)level;
+    return -1;
 }
 
 int xsheet_height(guint frames)
@@ -88,7 +98,7 @@ XSheetRect xsheet_row_rect(guint levels, guint frame)
 
 XSheetRect xsheet_button_rect(guint level, guint first_frame, XSheetPart part)
 {
-    double x = xsheet_column_x(level) + XSHEET_DRAWING_WIDTH + XSHEET_PADDING;
+    double x = xsheet_column_x(level, level) + XSHEET_DRAWING_WIDTH + XSHEET_PADDING;
     XSheetRect rect = { x, (double)first_frame * XSHEET_ROW_HEIGHT + 2, XSHEET_BUTTON_WIDTH,
                         XSHEET_ROW_HEIGHT - 4 };
 
@@ -102,21 +112,33 @@ static gboolean rect_contains(XSheetRect rect, double x, double y)
     return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
 }
 
-XSheetRect xsheet_header_eye_rect(guint level)
+XSheetRect xsheet_header_eye_rect(guint selected, guint level)
 {
-    XSheetRect rect = { xsheet_column_x(level) + XSHEET_COLUMN_WIDTH - XSHEET_EYE_WIDTH - 3, 2,
-                        XSHEET_EYE_WIDTH, XSHEET_HEADER_HEIGHT - 5 };
+    XSheetRect rect = { xsheet_column_x(selected, level) + XSHEET_ICON_GAP,
+                        XSHEET_HEADER_LABEL_HEIGHT + 2, XSHEET_EYE_WIDTH,
+                        XSHEET_HEADER_HEIGHT - XSHEET_HEADER_LABEL_HEIGHT - 4 };
     return rect;
 }
 
-XSheetHeaderHit xsheet_header_hit(guint levels, double x, double y)
+XSheetRect xsheet_header_lock_rect(guint selected, guint level)
 {
-    XSheetHeaderHit hit = { xsheet_level_at(levels, x), FALSE };
+    XSheetRect rect = xsheet_header_eye_rect(selected, level);
+
+    rect.x += XSHEET_EYE_WIDTH + XSHEET_ICON_GAP;
+    rect.width = XSHEET_LOCK_WIDTH;
+    return rect;
+}
+
+XSheetHeaderHit xsheet_header_hit(guint levels, guint selected, double x, double y)
+{
+    XSheetHeaderHit hit = { xsheet_level_at(levels, selected, x), FALSE, FALSE };
 
     if (y < 0 || y >= XSHEET_HEADER_HEIGHT)
         hit.level = -1;
-    if (hit.level >= 0)
-        hit.eye = rect_contains(xsheet_header_eye_rect((guint)hit.level), x, y);
+    if (hit.level >= 0) {
+        hit.eye = rect_contains(xsheet_header_eye_rect(selected, (guint)hit.level), x, y);
+        hit.lock = rect_contains(xsheet_header_lock_rect(selected, (guint)hit.level), x, y);
+    }
     return hit;
 }
 
@@ -127,13 +149,13 @@ XSheetHit xsheet_hit(const Shot *shot, double x, double y)
 
     if (frame < 0)
         return hit;
-    int level = xsheet_level_at(shot_level_count(shot), x);
+    int level = xsheet_level_at(shot_level_count(shot), shot->level, x);
 
     hit.frame = frame;
     hit.level = level >= 0 ? level : (int)shot->level;
     hit.drawing = xsheet_level_drawing_at_frame(shot, (guint)hit.level, (guint)frame);
     hit.part = XSHEET_PART_ROW;
-    if (level >= 0 && hit.drawing >= 0 &&
+    if (level >= 0 && (guint)level == shot->level && hit.drawing >= 0 &&
         shot_level_run_start(shot, (guint)level, (guint)frame) == (guint)frame) {
         if (rect_contains(xsheet_button_rect((guint)level, (guint)frame, XSHEET_PART_SHORTER),
                           x, y))

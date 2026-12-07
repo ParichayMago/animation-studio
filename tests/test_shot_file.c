@@ -108,7 +108,7 @@ static void test_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 6\n"
+                    "animation-studio-shot 7\n"
                     "levels 1\n"
                     "level 1 drawings 2\n"
                     "drawing 1 strokes 1\n"
@@ -305,7 +305,7 @@ static void test_levels_text_format(void)
     char *text = shot_to_text(shot);
 
     g_assert_cmpstr(text, ==,
-                    "animation-studio-shot 6\n"
+                    "animation-studio-shot 7\n"
                     "levels 2\n"
                     "level 1 drawings 1\n"
                     "drawing 1 strokes 1\n"
@@ -400,7 +400,7 @@ static void test_the_background_is_remembered(void)
 
     shot_set_background(shot, "pictures/field one.png");
     char *text = shot_to_text(shot);
-    g_assert_true(g_str_has_prefix(text, "animation-studio-shot 6\nbackground pictures/field one.png\nlevels 1\n"));
+    g_assert_true(g_str_has_prefix(text, "animation-studio-shot 7\nbackground pictures/field one.png\nlevels 1\n"));
 
     GError *error = NULL;
     Shot *copy = shot_from_text(text, &error);
@@ -564,6 +564,66 @@ static void test_hidden_lines_are_only_read_where_they_belong(void)
                    "Line 4");
 }
 
+static void test_locked_levels_are_remembered(void)
+{
+    Shot *shot = make_two_level_shot();
+
+    shot_set_level_locked(shot, 1, TRUE);
+    shot_set_level_hidden(shot, 1, TRUE);
+    shot_set_level_locked(shot, 0, TRUE);
+    char *text = shot_to_text(shot);
+    g_assert_nonnull(strstr(text, "level 1 drawings 3\nlocked\ndrawing 1 strokes 2\n"));
+    g_assert_nonnull(strstr(text, "level 2 drawings 2\nhidden\nlocked\ndrawing 1 strokes 1\n"));
+
+    GError *error = NULL;
+    Shot *copy = shot_from_text(text, &error);
+    g_assert_no_error(error);
+    g_assert_true(((Level *)g_ptr_array_index(copy->levels, 0))->locked);
+    g_assert_false(((Level *)g_ptr_array_index(copy->levels, 0))->hidden);
+    g_assert_true(((Level *)g_ptr_array_index(copy->levels, 1))->locked);
+    g_assert_true(((Level *)g_ptr_array_index(copy->levels, 1))->hidden);
+    /* Everything in the level came in all the same. */
+    g_assert_cmpuint(shot_count(copy), ==, 3);
+    g_assert_cmpuint(((Drawing *)g_ptr_array_index(copy->drawings, 0))->strokes->len, ==, 2);
+    shot_select_level(copy, 1);
+    g_assert_cmpuint(shot_count(copy), ==, 2);
+    g_assert_cmpuint(shot_current_drawing(copy)->strokes->len, ==, 1);
+    g_assert_false(shot_can_undo(copy));
+    char *again = shot_to_text(copy);
+    g_assert_cmpstr(text, ==, again);
+    g_free(again);
+    g_free(text);
+    shot_free(copy);
+    shot_free(shot);
+}
+
+static void test_locked_lines_are_only_read_where_they_belong(void)
+{
+    GError *error = NULL;
+    Shot *shot = shot_from_text("animation-studio-shot 7\nlevels 1\nlevel 1 drawings 1\n"
+                                "hidden\nlocked\ndrawing 1 strokes 0\nframes 0\n",
+                                &error);
+    g_assert_no_error(error);
+    g_assert_true(((Level *)g_ptr_array_index(shot->levels, 0))->locked);
+    g_assert_true(((Level *)g_ptr_array_index(shot->levels, 0))->hidden);
+    shot_free(shot);
+
+    /* Format 6 had none. */
+    expect_invalid("animation-studio-shot 6\nlevels 1\nlevel 1 drawings 1\nlocked\n"
+                   "drawing 1 strokes 0\nframes 0\n",
+                   "Line 4");
+    /* They come in order, and once. */
+    expect_invalid("animation-studio-shot 7\nlevels 1\nlevel 1 drawings 1\nlocked\nhidden\n"
+                   "drawing 1 strokes 0\nframes 0\n",
+                   "Line 5");
+    expect_invalid("animation-studio-shot 7\nlevels 1\nlevel 1 drawings 1\nlocked\nlocked\n"
+                   "drawing 1 strokes 0\nframes 0\n",
+                   "Line 5");
+    expect_invalid("animation-studio-shot 7\nlevels 1\nlevel 1 drawings 1\nLocked\n"
+                   "drawing 1 strokes 0\nframes 0\n",
+                   "Line 4");
+}
+
 static void test_crlf_and_trailing_blank_lines(void)
 {
     GError *error = NULL;
@@ -645,7 +705,7 @@ static void test_rejects_bad_frames(void)
 static void test_rejects_newer_version(void)
 {
     GError *error = NULL;
-    Shot *shot = shot_from_text("animation-studio-shot 7\ndrawings 1\n", &error);
+    Shot *shot = shot_from_text("animation-studio-shot 8\ndrawings 1\n", &error);
 
     g_assert_null(shot);
     g_assert_error(error, SHOT_FILE_ERROR, SHOT_FILE_ERROR_NEWER_VERSION);
@@ -735,6 +795,8 @@ int main(int argc, char **argv)
     g_test_add_func("/shot-file/background-relative", test_a_background_inside_the_files_folder_is_saved_relative);
     g_test_add_func("/shot-file/hidden", test_hidden_levels_are_remembered);
     g_test_add_func("/shot-file/hidden-lines", test_hidden_lines_are_only_read_where_they_belong);
+    g_test_add_func("/shot-file/locked", test_locked_levels_are_remembered);
+    g_test_add_func("/shot-file/locked-lines", test_locked_lines_are_only_read_where_they_belong);
     g_test_add_func("/shot-file/crlf", test_crlf_and_trailing_blank_lines);
     g_test_add_func("/shot-file/bad-files", test_rejects_bad_files);
     g_test_add_func("/shot-file/newer-version", test_rejects_newer_version);
